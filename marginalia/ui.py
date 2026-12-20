@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 import time
@@ -80,6 +81,13 @@ class Reader(UIControl):
         self.query = ""
         self.last_frame = self.frame = None
         self.serial = 0
+        self.last_motion = -1.0
+        self.motion_key = None
+        self.ticks = 0
+        self.skimming = False
+        self.settle = None
+        self.next_preview = 0.0
+        self.page_heights = {}
         self.base_slot = 0
         self.overlay_slot = None
         self.cache = OrderedDict()
@@ -199,6 +207,14 @@ class Reader(UIControl):
             side = 0
         elif self.graphics:
             self.arrange()
+            if self.skimming:
+                for i, v in self.views.items():
+                    if not any(
+                        key[:3] == (self.r.digest, i, v.factor) for key in self.resident
+                    ):
+                        v.factor = min(
+                            v.factor, 280 / max(v.page.rect.width, v.page.rect.height)
+                        )
             self.frame = (
                 self.serial,
                 self.p,
@@ -259,7 +275,12 @@ class Reader(UIControl):
             [
                 (
                     GOLD if self.confirm or self.dirty else ACCENT,
-                    fit("  " + self.status, width),
+                    fit(
+                        f"  ▶▶  {self.p + 1} / {len(self.r.doc)}   高速スクロール"
+                        if self.skimming
+                        else "  " + self.status,
+                        width,
+                    ),
                 )
             ]
         )
@@ -452,6 +473,11 @@ class Reader(UIControl):
 
     def paint(self, app):
         frame = None if app.is_done else self.frame
+        if frame and self.skimming:
+            now = time.monotonic()
+            if now < self.next_preview:
+                return
+            self.next_preview = now + 0.045
         if frame == self.last_frame:
             return
         command = ""
@@ -536,7 +562,11 @@ class Reader(UIControl):
         x, y = event.position.x, event.position.y - 1
         action = event.event_type
         if action in (Mouse.SCROLL_DOWN, Mouse.SCROLL_UP):
-            self.move(1 if action == Mouse.SCROLL_DOWN else -1)
+            direction = 1 if action == Mouse.SCROLL_DOWN else -1
+            self.move(direction * self.motion(action))
+        elif self.skimming:
+            self.finish_motion()
+            return
         elif x >= self.w:
             if action == Mouse.MOUSE_DOWN and y in self.targets:
                 self.jump(self.targets[y])
@@ -595,43 +625,76 @@ class Reader(UIControl):
             return True
         return False
 
+    def finish_motion(self):
+        if self.settle:
+            self.settle.cancel()
+            self.settle = None
+        self.skimming = False
+        self.ticks = 0
+        self.next_preview = 0.0
+        self.app.invalidate()
+
+    def motion(self, key):
+        """Keep slow input precise. Accelerate sustained, same-direction input."""
+        if not self.graphics:
+            return 1
+        now = time.monotonic()
+        if key != self.motion_key or now - self.last_motion > 0.095:
+            if self.skimming:
+                self.finish_motion()
+            self.ticks = 0
+        self.motion_key = key
+        self.last_motion = now
+        self.ticks += 1
+        if self.ticks < 4:
+            return 1
+        self.skimming = True
+        if self.settle:
+            self.settle.cancel()
+        self.settle = asyncio.get_running_loop().call_later(0.13, self.finish_motion)
+        return min(max(2, self.h // 4), 2 ** min(4, self.ticks // 4))
+
     def move(self, amount):
         if self.graphics and self.layout_mode == "continuous" and self.views:
-            if amount > 0 and self.top in self.views:
+            if (
+                amount > 0
+                and self.top in self.views
+                and self.scroll == self.views[self.top].scroll
+            ):
                 tail = self.views.get(len(self.r.doc) - 1)
                 if tail and tail.scroll + tail.height >= tail.total:
                     return
+            cell = cell_size()
+
+            def stride(i):
+                key = (self.r.digest, i, self.paper_cols, self.zoom, cell)
+                if key not in self.page_heights:
+                    if len(self.page_heights) >= 2048:
+                        self.page_heights.clear()
+                    self.page_heights[key] = (
+                        Viewport(
+                            self.r.doc[i],
+                            self.paper_cols,
+                            self.h,
+                            self.zoom,
+                            0,
+                            0,
+                            cell,
+                        ).total
+                        + 1
+                    )
+                return self.page_heights[key]
+
+            original = self.top
             offset = self.scroll + amount
             while offset < 0 and self.top:
                 self.top -= 1
-                offset += (
-                    Viewport(
-                        self.r.doc[self.top],
-                        self.paper_cols,
-                        self.h,
-                        self.zoom,
-                        0,
-                        self.pan,
-                        cell_size(),
-                    ).total
-                    + 1
-                )
-            while self.top + 1 < len(self.r.doc):
-                total = Viewport(
-                    self.r.doc[self.top],
-                    self.paper_cols,
-                    self.h,
-                    self.zoom,
-                    0,
-                    self.pan,
-                    cell_size(),
-                ).total
-                if offset <= total:
-                    break
+                offset += stride(self.top)
+            while self.top + 1 < len(self.r.doc) and offset >= stride(self.top):
+                offset -= stride(self.top)
                 self.top += 1
-                offset -= total + 1
             self.scroll = max(0, offset)
-            if self.top != min(self.views) and self.top != self.p:
+            if self.top != original and self.top != self.p:
                 self.clear()
                 self.p = self.r.data["page"] = self.top
             return
@@ -754,6 +817,18 @@ class Reader(UIControl):
         self.status = "No match"
 
     def command(self, key):
+        if self.skimming and key not in (
+            "j",
+            "k",
+            "down",
+            "up",
+            "J",
+            "K",
+            "right",
+            "left",
+            " ",
+        ):
+            self.finish_motion()
         pending, self.confirm = self.confirm, None
         if self.help:
             self.help = False
@@ -783,11 +858,13 @@ class Reader(UIControl):
         elif key == "b":
             self.show_side = not self.show_side
         elif key in ("right", "pagedown", " "):
+            self.motion(key)
             self.turn(1)
         elif key in ("left", "pageup"):
+            self.motion(key)
             self.turn(-1)
         elif key in ("j", "down", "k", "up"):
-            self.move(2 if key in ("j", "down") else -2)
+            self.move((2 if key in ("j", "down") else -2) * self.motion(key))
         elif key in ("H", "L"):
             self.pan = max(0, self.pan + (8 if key == "L" else -8))
         elif key in ("+", "-", "=", "0"):
@@ -825,6 +902,7 @@ class Reader(UIControl):
             self.scroll = max(0, round((self.scroll + self.h / 2) * ratio - self.h / 2))
             self.status = "＋ / − ズーム   0 自動調整   H/L 左右移動"
         elif key in ("J", "K"):
+            self.motion(key)
             self.move(max(1, self.h // 2) * (1 if key == "J" else -1))
         elif key == "R":
             self.streaming = not self.streaming

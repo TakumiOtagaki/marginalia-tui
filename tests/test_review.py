@@ -305,3 +305,48 @@ def test_spread_fit_and_zoom_memory(tmp_path, monkeypatch):
     assert reader.zoom == pytest.approx(22 / 60)
     reader.command("3")
     assert reader.zoom == regular
+
+
+def test_fast_scroll_settles(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from marginalia import ui
+
+    monkeypatch.setattr(ui, "cell_size", lambda: (10, 20))
+    r = Review(paper(tmp_path / "many.pdf", [f"Page {n}" for n in range(24)]))
+    reader = ui.Reader(r, True)
+    sent = []
+    reader.app = SimpleNamespace(
+        invalidate=lambda: None,
+        is_done=False,
+        output=SimpleNamespace(write_raw=sent.append, flush=lambda: None),
+    )
+
+    def draw():
+        reader.create_content(110, 27)
+        reader.paint(reader.app)
+
+    async def burst():
+        draw()
+        event = SimpleNamespace(
+            position=SimpleNamespace(x=12, y=6), event_type=ui.Mouse.SCROLL_DOWN
+        )
+        for _ in range(3):
+            reader.mouse_handler(event)
+        assert reader.scroll == 3 and not reader.skimming
+        for _ in range(37):
+            reader.mouse_handler(event)
+        draw()
+        assert reader.skimming and reader.top >= 3
+        assert reader.view.factor * reader.view.page.rect.height <= 281
+        page = reader.top
+        await asyncio.sleep(0.17)
+        draw()
+        assert not reader.skimming and reader.top == page
+        assert reader.view.factor * reader.view.page.rect.height > 1000
+        assert "a=T" in sent[-1]
+        event.event_type = ui.Mouse.SCROLL_UP
+        assert reader.motion(event.event_type) == 1
+
+    asyncio.run(burst())
