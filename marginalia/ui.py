@@ -72,7 +72,7 @@ class Reader(UIControl):
         self.visible_slots = set()
         self.views = {}
         self.scroll = self.pan = 0
-        self.zoom_index = self.levels.index(1)
+        self.spread_fit = 1.0
         self.span = self.point = self.active = self.mode = self.confirm = None
         self.show_side = True
         self.drag = self.follow = self.help = False
@@ -158,11 +158,13 @@ class Reader(UIControl):
             self.status = "Waiting for PDF…"
         side = min(38, width // 3) if self.show_side and width >= 78 else 0
         self.paper_cols = width - side
+        self.h = height - 3
+        if self.graphics and self.layout_mode == "spread":
+            self.spread_fit = self.fit_pair()
         if self.graphics and side and self.zoom < 1:
             spare = round(self.paper_cols * (1 - self.zoom))
             side += min(spare // 2, max(0, min(66, width * 2 // 5) - side))
         self.w = width - side
-        self.h = height - 3
         layout_name = (
             {"single": "1", "spread": "2", "continuous": "↕"}[self.layout_mode]
             if self.graphics
@@ -187,7 +189,7 @@ class Reader(UIControl):
                     "  [ ] 注釈移動   i 編集   d 削除   x 解決 / 再開",
                     "  b 一覧切替   Esc 選択解除   r PDF再読込",
                     "  e 注釈PDF出力   s 保存   q 終了   ? 閉じる",
-                    "  0 幅合わせ  R 互換表示  H/L 左右  J/K 半画面",
+                    "  0 自動調整  R 互換表示  H/L 左右  J/K 半画面",
                     "  TEXT: 単語クリック → c   a 行番号で選択",
                     "  CHECK: 再選択して m で引用を付け直す",
                     "  Enter 確定  Ctrl-J 改行  Esc 取消",
@@ -304,9 +306,21 @@ class Reader(UIControl):
 
     levels = (0.5, 0.625, 0.75, 0.875, 1, 1.125, 1.25, 1.5, 1.75, 2, 2.5, 3, 4)
 
+    def fit_pair(self):
+        cols = (self.paper_cols - 2) // 2
+        cw, ch = cell_size()
+        start = self.p // 2 * 2
+        rects = [
+            self.r.doc[i].rect for i in range(start, min(start + 2, len(self.r.doc)))
+        ]
+        tallest = max(rect.height / rect.width for rect in rects)
+        return min(1.0, self.h * ch / (cols * cw * tallest))
+
     @property
     def zoom(self):
-        return self.levels[self.zoom_index]
+        if self.layout_mode == "spread":
+            return self.r.data.get("spread_zoom", self.spread_fit)
+        return self.r.data.get("page_zoom", 1.0)
 
     def arrange(self):
         spread = self.layout_mode == "spread"
@@ -781,17 +795,20 @@ class Reader(UIControl):
                 self.status = "v で紙面表示に切り替えてください"
                 return
             old = self.zoom
-            self.zoom_index = (
-                self.levels.index(1)
-                if key == "0"
-                else max(
-                    0,
-                    min(
-                        len(self.levels) - 1,
-                        self.zoom_index + (-1 if key == "-" else 1),
-                    ),
-                )
-            )
+            spread = self.layout_mode == "spread"
+            pref = "spread_zoom" if spread else "page_zoom"
+            if key == "0":
+                self.r.data.pop(pref, None)
+                self.scroll = self.pan = 0
+                self.status = "見開き全体に合わせる" if spread else "幅に合わせる"
+                return
+            levels = (0.125, 0.25, 0.375, *self.levels) if spread else self.levels
+            if key == "-":
+                new = max((z for z in levels if z < old - 1e-6), default=old)
+            else:
+                new = min((z for z in levels if z > old + 1e-6), default=old)
+            if new != old:
+                self.r.data[pref] = new
             cols = (
                 (self.paper_cols - 2) // 2
                 if self.layout_mode == "spread"
@@ -806,7 +823,7 @@ class Reader(UIControl):
                 ),
             )
             self.scroll = max(0, round((self.scroll + self.h / 2) * ratio - self.h / 2))
-            self.status = "＋ / − ズーム   0 幅に合わせる   H/L 左右移動"
+            self.status = "＋ / − ズーム   0 自動調整   H/L 左右移動"
         elif key in ("J", "K"):
             self.move(max(1, self.h // 2) * (1 if key == "J" else -1))
         elif key == "R":

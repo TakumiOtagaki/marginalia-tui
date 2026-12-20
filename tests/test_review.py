@@ -205,7 +205,7 @@ def test_multi_page(tmp_path, monkeypatch, mode):
         reader.scroll = reader.view.total - 8
         draw()
     left, right = reader.views.values()
-    assert right.x == left.width + 2 if mode == "2" else right.y == 9
+    assert right.x == left.x + left.width + 2 if mode == "2" else right.y == 9
     cmd = reader.page_command(reader.frame)[0]
     assert cmd.count("a=T") == 2
     assert f"[{right.y + 2};{right.x + 1}H" in cmd
@@ -261,3 +261,47 @@ def test_continuous_boundary(tmp_path, monkeypatch):
     reader.move(-4)
     draw()
     assert reader.p == 0 and reader.views[1].y == 3
+
+
+def test_spread_fit_and_zoom_memory(tmp_path, monkeypatch):
+    from marginalia import ui
+
+    monkeypatch.setattr(ui, "cell_size", lambda: (10, 20))
+    path = tmp_path / "mixed.pdf"
+    with pdf.open() as doc:
+        doc.new_page(width=600, height=400)
+        doc.new_page(width=400, height=800)
+        doc.save(path)
+    reader = ui.Reader(Review(path), True)
+
+    def draw(height=25):
+        reader.create_content(160, height)
+
+    draw()
+    reader.command("+")
+    regular = reader.zoom
+    reader.command("2")
+    draw()
+    assert reader.zoom == pytest.approx(22 / 60)
+    assert all(v.height == v.total for v in reader.views.values())
+    draw(40)
+    assert reader.zoom == pytest.approx(37 / 60)
+    reader.command("+")
+    manual = reader.zoom
+    assert manual > 37 / 60
+    reader.command("1")
+    draw()
+    assert reader.zoom == regular
+    reader.command("2")
+    draw()
+    assert reader.zoom == manual
+    reader.save()
+    reader.r.lock.close()
+    reader = ui.Reader(Review(path), True)
+    draw()
+    assert reader.zoom == manual
+    reader.command("0")
+    draw()
+    assert reader.zoom == pytest.approx(22 / 60)
+    reader.command("3")
+    assert reader.zoom == regular
