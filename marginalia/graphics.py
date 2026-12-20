@@ -1,0 +1,96 @@
+"""Kitty graphics protocol, with a fixed image ID in the alternate screen."""
+
+import base64
+import fcntl
+import os
+import struct
+import termios
+
+import pymupdf as pdf
+
+from .review import draw_box
+
+
+def cell_size():
+    rows, cols, w, h = struct.unpack(
+        "HHHH", fcntl.ioctl(1, termios.TIOCGWINSZ, bytes(8))
+    )
+    return (w / cols, h / rows) if w and h and cols and rows else (9, 18)
+
+
+def supported():
+    return not os.getenv("TMUX") and any(
+        name in (os.getenv("TERM", "") + os.getenv("TERM_PROGRAM", "")).lower()
+        for name in ("kitty", "ghostty")
+    )
+
+
+def kitty(png, cols, rows, x=0):
+    data = base64.b64encode(png).decode()
+    cmd = f"\0337\033[2;{x + 1}H"
+    params = f"a=T,f=100,i=73451,q=2,C=1,c={cols},r={rows},"
+    for i in range(0, len(data), 4096):
+        cmd += f"\033_G{params}m={int(i + 4096 < len(data))};{data[i : i + 4096]}\033\\"
+        params = ""
+    return cmd + "\0338"
+
+
+DELETE = "\033_Ga=d,d=I,i=73451,q=2\033\\"
+
+
+class Viewport:
+    def __init__(self, page, cols, rows, zoom, scroll, pan, cell):
+        cw, ch = cell
+        self.page = page
+        self.scale = cols * zoom / page.rect.width
+        self.sy = self.scale * cw / ch
+        self.width = cols
+        self.total = int(page.rect.height * self.sy + 0.999)
+        self.height = min(rows, self.total)
+        self.scroll = min(max(scroll, 0), self.total - self.height)
+        self.pan = min(max(pan, 0), int(cols * (zoom - 1)))
+        self.factor = min(4, self.scale * max(cw, 14))
+
+    def point(self, x, y):
+        return list(
+            pdf.Point(
+                (x + self.pan + 0.5) / self.scale, (y + self.scroll + 0.5) / self.sy
+            )
+            * self.page.derotation_matrix
+        )
+
+    def screen(self, point):
+        pt = pdf.Point(point) * self.page.rotation_matrix
+        return int(pt.x * self.scale), int(pt.y * self.sy)
+
+    def render(self, notes, selected):
+        # Draw only in a temporary single-page document. Never mutate the source.
+        with pdf.open() as work:
+            work.insert_pdf(
+                self.page.parent, from_page=self.page.number, to_page=self.page.number
+            )
+            page = work[0]
+            for n in notes:
+                for rect in n["rects"]:
+                    page.draw_rect(
+                        rect, color=None, fill=(1, 0.78, 0.12), fill_opacity=0.38
+                    )
+                if n.get("kind") == "box":
+                    draw_box(page, n)
+                elif n.get("point"):
+                    page.draw_circle(
+                        n["point"], 5, color=(1, 1, 1), fill=(0.9, 0.32, 0.15)
+                    )
+            for rect in selected:
+                page.draw_rect(
+                    rect, color=None, fill=(0.12, 0.72, 1), fill_opacity=0.38
+                )
+            clip = pdf.Rect(
+                self.pan / self.scale,
+                self.scroll / self.sy,
+                (self.pan + self.width) / self.scale,
+                (self.scroll + self.height) / self.sy,
+            )
+            return page.get_pixmap(
+                matrix=pdf.Matrix(self.factor, self.factor), clip=clip
+            ).tobytes("png")

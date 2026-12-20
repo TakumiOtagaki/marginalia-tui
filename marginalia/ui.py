@@ -1,0 +1,647 @@
+import re
+
+import pymupdf as pdf
+from prompt_toolkit import Application
+from prompt_toolkit.filters import Condition
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, Window
+from prompt_toolkit.layout.controls import FormattedTextControl, UIContent, UIControl
+from prompt_toolkit.mouse_events import MouseEventType as Mouse
+from prompt_toolkit.widgets import TextArea
+from wcwidth import wcwidth
+
+from .graphics import DELETE, Viewport, cell_size, kitty
+from .review import selection
+
+BG = "bg:#101922 #dbe5ea"
+BAR = "bg:#193040 #a5bdcc"
+ACCENT = "bg:#193040 #64e3c2 bold"
+DIM = "bg:#101922 #819aa9"
+FOCUS = "bg:#64e3c2 #10242a bold"
+GOLD = "bg:#fac76d #18232b"
+SIDE = "bg:#15242f #cedee6"
+
+
+def clean(s):
+    return re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", s)
+
+
+def fit(s, w):
+    out = ""
+    for ch in clean(s):
+        size = max(0, wcwidth(ch))
+        if size > w:
+            break
+        out += ch
+        w -= size
+    return out + " " * w
+
+
+def flow(words, width):
+    rows = []
+    x = 0
+    prev = None
+    for i, word in enumerate(words):
+        token = clean(word[4])
+        size = sum(max(0, wcwidth(c)) for c in token)
+        if prev != word[5:7] or x + size > width:
+            rows.append([])
+            x = 0
+        rows[-1].append(
+            (
+                i,
+                x,
+                min(width, size),
+                fit(token, width).rstrip() if size > width else token,
+            )
+        )
+        x += size + 1
+        prev = word[5:7]
+    return rows
+
+
+class Reader(UIControl):
+    def __init__(self, review, graphics):
+        self.r = review
+        self.graphics = graphics
+        self.p = review.data["page"]
+        self.scroll = self.pan = self.zoom_index = 0
+        self.span = self.point = self.active = self.mode = self.confirm = None
+        self.show_side = True
+        self.drag = self.follow = self.help = False
+        self.status = "Drag to select  ·  c コメント  ·  ? 操作ガイド"
+        self.query = ""
+        self.last_frame = self.frame = None
+        self.serial = 0
+        self.dirty = False
+        self.editor = TextArea(multiline=True, height=3, style="bg:#223949 #ffffff")
+        self.kb = KeyBindings()
+        self.bind()
+        panel = ConditionalContainer(
+            HSplit(
+                [
+                    Window(
+                        FormattedTextControl(
+                            lambda: (
+                                "  "
+                                + str(self.mode)
+                                + "    Enter 確定   Ctrl-J 改行   Esc 取消"
+                            )
+                        ),
+                        height=1,
+                        style=ACCENT,
+                    ),
+                    self.editor,
+                ]
+            ),
+            filter=Condition(lambda: bool(self.mode)),
+        )
+        self.layout = Layout(HSplit([Window(self, style=BG), panel]))
+
+    def run(self):
+        self.app = Application(
+            layout=self.layout,
+            key_bindings=self.kb,
+            full_screen=True,
+            mouse_support=True,
+            after_render=self.paint,
+            refresh_interval=1,
+            min_redraw_interval=0.035,
+        )
+        self.app.ttimeoutlen = 0.05
+        self.app.timeoutlen = 0.25
+        self.app.run()
+
+    def is_focusable(self):
+        return True
+
+    @property
+    def words(self):
+        return self.r.page_words(self.p)
+
+    def current(self):
+        return [
+            n
+            for n in self.r.notes
+            if not (n["stale"] or n["done"]) and n["page"] == self.p
+        ]
+
+    def create_content(self, width, height):
+        self.frame = None
+        self.targets = {}
+        if width < 48 or height < 7:
+            return UIContent(
+                get_line=lambda i: [
+                    (GOLD, fit("Resize terminal · 48 × 11 minimum", width))
+                ],
+                line_count=1,
+                show_cursor=False,
+            )
+        try:
+            if self.r.changed():
+                self.status = "PDF changed  ·  r 再読込"
+        except OSError:
+            self.status = "Waiting for PDF…"
+        side = min(38, width // 3) if self.show_side and width >= 78 else 0
+        self.w = width - side
+        self.h = height - 3
+        label = f" {self.p + 1}/{len(self.r.doc)}  {'PDF ' + str(int(self.zoom * 100)) + '%' if self.graphics else 'TEXT'}  {len(self.r.notes)} notes  "
+        lines = [
+            [
+                (ACCENT, " ◆ Marginalia "),
+                (BAR, fit(self.r.path.name, width - 14 - len(label))),
+                (BAR, label),
+            ]
+        ]
+        body = [[] for _ in range(self.h)]
+        if self.help:
+            for i, s in enumerate(
+                [
+                    "  MARGINALIA   /   操作ガイド",
+                    "  Drag 選択   h マーカー   c コメント   t テキスト枠",
+                    "  j/k スクロール   ←/→ 前後ページ   g ページ指定",
+                    "  / 検索   n 次の一致   v 表示切替   +/- 拡大縮小",
+                    "  [ ] 注釈移動   i 編集   d 削除   x 解決 / 再開",
+                    "  b 一覧切替   Esc 選択解除   r PDF再読込",
+                    "  e 注釈PDF出力   s 保存   q 終了   ? 閉じる",
+                    "  PDF: クリック配置  H/L 左右スクロール",
+                    "  TEXT: 単語クリック → c   a 行番号で選択",
+                    "  CHECK: 再選択して m で引用を付け直す",
+                    "  Enter 確定  Ctrl-J 改行  Esc 取消",
+                ][: self.h]
+            ):
+                body[i] = [(ACCENT if i == 0 else BG, fit(s, width))]
+            side = 0
+        elif self.graphics:
+
+            def viewport():
+                return Viewport(
+                    self.r.doc[self.p],
+                    self.w,
+                    self.h,
+                    self.zoom,
+                    self.scroll,
+                    self.pan,
+                    cell_size(),
+                )
+
+            self.view = viewport()
+            if self.follow:
+                point = self.point or (
+                    self.words[self.span[0]][:2] if self.span else None
+                )
+                if point:
+                    x, y = self.view.screen(point)
+                    self.scroll, self.pan = y - self.h // 3, x - self.w // 3
+                    self.view = viewport()
+            self.scroll, self.pan = self.view.scroll, self.view.pan
+            self.limit = self.view.total - self.view.height
+            self.frame = (
+                self.serial,
+                self.p,
+                self.w,
+                self.h,
+                self.zoom,
+                self.scroll,
+                self.pan,
+                self.span,
+                tuple(self.point or []),
+            )
+        else:
+            self.rows = flow(self.words, self.w - 7)
+            self.limit = max(0, len(self.rows) - self.h)
+            if self.follow and self.span:
+                self.scroll = (
+                    next(
+                        (
+                            i
+                            for i, row in enumerate(self.rows)
+                            if row[0][0] <= min(self.span) <= row[-1][0]
+                        ),
+                        0,
+                    )
+                    - self.h // 3
+                )
+            self.scroll = max(0, min(self.limit, self.scroll))
+            marked = {
+                i
+                for note in self.current()
+                if note["rects"]
+                for i in range(note["start"], note["end"] + 1)
+            }
+            for y, row in enumerate(self.rows[self.scroll : self.scroll + self.h]):
+                body[y] = [(DIM, f"{self.scroll + y + 1:4}  ")]
+                for i, _, _, token in row:
+                    style = (
+                        FOCUS
+                        if self.span and min(self.span) <= i <= max(self.span)
+                        else GOLD
+                        if i in marked
+                        else BG
+                    )
+                    body[y].extend([(style, token), (BG, " ")])
+            if not self.rows:
+                body[0] = [(DIM, "  No text layer · v for PDF in Kitty/Ghostty")]
+        self.follow = False
+        right = self.sidebar(side) if side else []
+        for i, line in enumerate(body):
+            if side:
+                used = sum(max(0, wcwidth(c)) for _, s in line for c in s)
+                color, s = right[i] if i < len(right) else (SIDE, "")
+                line.extend([(BG, " " * max(0, self.w - used)), (color, fit(s, side))])
+            lines.append(line)
+        lines.append(
+            [
+                (
+                    GOLD if self.confirm or self.dirty else ACCENT,
+                    fit("  " + self.status, width),
+                )
+            ]
+        )
+        lines.append(
+            [
+                (
+                    BAR,
+                    fit(
+                        "  c Comment   h Mark   t Box   / Find   [ ] Notes   e Export   ? Help   q Quit",
+                        width,
+                    ),
+                )
+            ]
+        )
+        return UIContent(
+            get_line=lines.__getitem__, line_count=len(lines), show_cursor=False
+        )
+
+    def sidebar(self, side):
+        entries = self.r.notes
+        start = entries.index(self.active) if self.active in entries else 0
+        right = [(ACCENT, "  REVIEW   [ ] 移動")]
+        if not entries:
+            right.extend([(SIDE, "  No notes yet"), (SIDE, "  本文を選択 → c")])
+        for note in entries[start:]:
+            if len(right) >= self.h:
+                break
+            current = note == self.active
+            style = FOCUS if current else SIDE
+            state = (
+                "CHECK" if note["stale"] else "DONE" if note["done"] else note["kind"]
+            )
+            parts = [f"  R{note['id']:03}   p.{note['page'] + 1}   {state}"]
+            detail = clean(note["body"] or note["quote"])
+            while detail and len(parts) < (self.h if current else 3):
+                line = fit(detail, side - 4).rstrip()
+                parts.append("  " + line)
+                detail = detail[max(1, len(line)) :].lstrip()
+            for s in parts:
+                self.targets[len(right)] = note
+                right.append((style, s))
+            right.append((SIDE, ""))
+        return right
+
+    @property
+    def zoom(self):
+        return (1, 1.25, 1.5, 2, 2.5, 3)[self.zoom_index]
+
+    def paint(self, app):
+        frame = None if app.is_done else self.frame
+        if frame == self.last_frame:
+            return
+        command = DELETE if self.last_frame else ""
+        if frame:
+            selected = selection(self.words, *self.span)["rects"] if self.span else []
+            notes = self.current()
+            if self.point:
+                notes.append(dict(point=self.point, rects=[]))
+            try:
+                command += kitty(
+                    self.view.render(notes, selected), self.w, self.view.height
+                )
+            except (
+                OSError,
+                ValueError,
+                RuntimeError,
+                IndexError,
+                OverflowError,
+            ) as exc:
+                self.graphics = False
+                self.status = str(exc)
+                app.invalidate()
+                frame = None
+        app.output.write_raw(command)
+        app.output.flush()
+        self.last_frame = frame
+
+    def hit(self, x, y):
+        if self.graphics:
+            point = pdf.Point(self.view.point(x, y))
+            for i, w in enumerate(self.words):
+                if point in pdf.Rect(w[:4]):
+                    return i
+        elif 0 <= self.scroll + y < len(self.rows):
+            row = self.rows[self.scroll + y]
+            return min(
+                row, key=lambda item: max(item[1] + 6 - x, x - item[1] - 5 - item[2])
+            )[0]
+
+    def mouse_handler(self, event):
+        if self.mode or self.help or not hasattr(self, "w"):
+            return
+        x, y = event.position.x, event.position.y - 1
+        action = event.event_type
+        if action in (Mouse.SCROLL_DOWN, Mouse.SCROLL_UP):
+            self.move(3 if action == Mouse.SCROLL_DOWN else -3)
+        elif x >= self.w:
+            if action == Mouse.MOUSE_DOWN and y in self.targets:
+                self.jump(self.targets[y])
+        elif 0 <= y < self.h:
+            if action == Mouse.MOUSE_DOWN:
+                self.clear()
+                i = self.hit(x, y)
+                self.drag = i is not None
+                if self.graphics:
+                    self.point = self.view.point(x, y) if y < self.view.height else None
+                if self.drag:
+                    self.span = (i, i)
+                self.status = "c コメント   h マーカー   t テキスト枠"
+            elif self.drag:
+                i = self.hit(x, y)
+                if i is not None:
+                    self.span = (self.span[0], i)
+                if action == Mouse.MOUSE_UP:
+                    self.drag = False
+        if action == Mouse.MOUSE_UP:
+            self.drag = False
+        self.app.invalidate()
+
+    def clear(self):
+        self.span = self.point = self.active = self.confirm = None
+        self.drag = False
+
+    def page(self, p):
+        self.clear()
+        self.p = self.r.data["page"] = max(0, min(p, len(self.r.doc) - 1))
+        self.scroll = self.pan = 0
+        self.status = f"Page {self.p + 1}  ·  ? Help"
+
+    def move(self, amount):
+        if amount > 0 and self.scroll >= getattr(self, "limit", 0):
+            if self.p + 1 < len(self.r.doc):
+                self.page(self.p + 1)
+        elif amount < 0 and self.scroll == 0 and self.p:
+            self.page(self.p - 1)
+            self.scroll = 10**8
+        else:
+            self.scroll = max(0, min(self.scroll + amount, getattr(self, "limit", 0)))
+
+    def jump(self, n):
+        self.page(n["page"])
+        self.active = n
+        self.status = f"R{n['id']:03}  " + (n["body"] or n["quote"])
+        if n["stale"]:
+            self.status = "CHECK · " + n["quote"] + " · m で再指定"
+            return
+        self.point = n.get("point")
+        if n["rects"]:
+            self.span = n["start"], n["end"]
+        self.follow = True
+
+    def ask(self, mode, value=""):
+        self.mode = mode
+        self.editor.text = value
+        self.editor.buffer.cursor_position = len(value)
+        self.layout.focus(self.editor)
+
+    def close_editor(self):
+        self.mode = None
+        self.layout.focus(self)
+
+    def save(self):
+        self.dirty = True
+        self.serial += 1
+        self.r.save()
+        self.dirty = False
+        self.status = "✓ 保存済み  ·  " + self.r.md.name
+
+    def add(self, kind, body):
+        span = self.span if kind != "box" else None
+        point = None if span else self.point
+        if kind == "box" and not point:
+            point = list(self.words[self.span[0]][:2]) if self.span else [24, 24]
+        self.dirty = True
+        self.serial += 1
+        note = self.r.add(self.p, kind, body, span, point)
+        self.dirty = False
+        self.clear()
+        self.active = note
+        self.status = f"✓ R{note['id']:03} 保存済み  ·  " + self.r.md.name
+
+    def submit(self):
+        mode = self.mode
+        body = self.editor.text.strip()
+        if not body:
+            return
+        if mode == "Page":
+            if not 1 <= int(body) <= len(self.r.doc):
+                raise ValueError("Invalid page")
+            self.page(int(body) - 1)
+        elif mode == "Lines 例 3-5":
+            bounds = [int(x) - 1 for x in body.split("-")]
+            if not 0 <= bounds[0] <= bounds[-1] < len(self.rows):
+                raise ValueError("Invalid line range")
+            self.clear()
+            self.span = self.rows[bounds[0]][0][0], self.rows[bounds[-1]][-1][0]
+            self.follow = True
+            self.status = "c コメント   h マーカー"
+        elif mode == "Search":
+            self.query = body.casefold()
+            self.find()
+        elif mode.startswith("Repair"):
+            n = next((item for item in self.repair if item["id"] == int(body)), None)
+            if not n:
+                raise ValueError("Unknown CHECK ID")
+            if n["kind"] == "box" or not self.span:
+                if not self.point and not self.span:
+                    raise ValueError("Select a position first")
+                n.update(
+                    point=self.point or list(self.words[self.span[0]][:2]),
+                    rects=[],
+                    quote="",
+                )
+            else:
+                n.update(point=None, **selection(self.words, *self.span))
+            n.update(page=self.p, stale=False)
+            self.save()
+            self.jump(n)
+        elif mode == "Edit":
+            self.active["body"] = body
+            self.save()
+        else:
+            self.add(mode, body)
+        self.close_editor()
+
+    def find(self):
+        if not self.query:
+            return self.ask("Search")
+        start = max(self.span) + 1 if self.span else 0
+        for offset in range(len(self.r.doc) + 1):
+            p = (self.p + offset) % len(self.r.doc)
+            words = self.r.page_words(p)
+            first = 0 if offset else start
+            casefolded = [w[4].casefold() for w in words[first:]]
+            text = " ".join(casefolded)
+            pos = text.find(self.query)
+            if pos >= 0:
+                i = first + text.count(" ", 0, pos)
+                self.page(p)
+                self.span = i, i + self.query.count(" ")
+                self.follow = True
+                self.status = "n 次の一致  ·  " + self.query
+                return
+        self.status = "No match"
+
+    def command(self, key):
+        pending, self.confirm = self.confirm, None
+        if self.help:
+            self.help = False
+            return
+        if key == "q":
+            self.save()
+            self.app.exit()
+        elif key == "escape":
+            self.clear()
+            self.status = "? Help"
+        elif key == "?":
+            self.help = True
+        elif key == "b":
+            self.show_side = not self.show_side
+        elif key in ("right", "pagedown", " "):
+            self.page(self.p + 1)
+        elif key in ("left", "pageup"):
+            self.page(self.p - 1)
+        elif key in ("j", "down", "k", "up"):
+            self.move(2 if key in ("j", "down") else -2)
+        elif key in ("H", "L"):
+            self.pan = max(0, self.pan + (8 if key == "L" else -8))
+        elif key in ("+", "-", "="):
+            old = self.zoom
+            self.zoom_index = max(
+                0, min(5, self.zoom_index + (-1 if key == "-" else 1))
+            )
+            self.scroll = int(self.scroll * self.zoom / old)
+        elif key == "v":
+            self.graphics = not self.graphics
+            self.scroll = 0
+            self.follow = True
+        elif key == "g":
+            self.ask("Page")
+        elif key == "a" and not self.graphics:
+            self.ask("Lines 例 3-5")
+        elif key == "/":
+            self.ask("Search")
+        elif key == "n":
+            self.find()
+        elif key == "h":
+            if self.span:
+                self.add("mark", "")
+            else:
+                self.status = "先に本文を選択してください"
+        elif key == "c":
+            self.ask("comment")
+        elif key == "t":
+            self.ask("box")
+        elif key == "s":
+            self.save()
+        elif key == "r":
+            self.save()
+            self.r.load()
+            self.page(min(self.p, len(self.r.doc) - 1))
+            self.status = "Reloaded · CHECK " + str(
+                sum(n["stale"] for n in self.r.notes)
+            )
+        elif key == "e":
+            self.save()
+            try:
+                total = self.r.export(force=pending == "e")
+                self.status = f"✓ {total} notes → {self.r.output.name}"
+            except FileExistsError:
+                self.confirm = "e"
+                self.status = "e でもう一度書き出し（既存の注釈PDFを上書き）"
+        elif key in ("[", "]") and self.r.notes:
+            notes = self.r.notes
+            i = notes.index(self.active) if self.active else (-1 if key == "]" else 0)
+            self.jump(notes[(i + (1 if key == "]" else -1)) % len(notes)])
+        elif key == "m":
+            stale = [n for n in self.r.notes if n["stale"]]
+            if not stale:
+                self.status = "No CHECK entries"
+            else:
+                self.repair = stale
+                self.ask("Repair ID (R番号)", str(stale[0]["id"]))
+        elif key in ("i", "x", "d"):
+            if not self.active:
+                self.status = "[ ] で注釈を選択"
+            elif key == "i":
+                self.ask("Edit", self.active["body"])
+            elif key == "x":
+                self.active["done"] = not self.active["done"]
+                self.save()
+            elif pending == "d":
+                self.r.notes.remove(self.active)
+                self.clear()
+                self.save()
+            else:
+                self.confirm = "d"
+                self.status = f"R{self.active['id']:03} 削除するには d をもう一度押す"
+
+    def bind(self):
+        editing = Condition(lambda: bool(self.mode))
+
+        def safe(fn):
+            try:
+                fn()
+            except (
+                OSError,
+                ValueError,
+                RuntimeError,
+                IndexError,
+                OverflowError,
+            ) as exc:
+                self.status = ("未保存 · s で再試行 · " if self.dirty else "") + str(
+                    exc
+                )
+
+        def register(key):
+            @self.kb.add(key, filter=~editing, eager=True)
+            def act(event):
+                safe(lambda: self.command(key))
+
+        for key in list("q?b jkhctgsrenv/+-=[]aixdmHL") + [
+            "right",
+            "left",
+            "up",
+            "down",
+            "pageup",
+            "pagedown",
+            "escape",
+        ]:
+            register(key)
+
+        @self.kb.add("c-m", filter=editing, eager=True)
+        def submit(event):
+            safe(self.submit)
+
+        @self.kb.add("c-j", filter=editing, eager=True)
+        def newline(event):
+            self.editor.buffer.insert_text("\n")
+
+        @self.kb.add("escape", filter=editing, eager=True)
+        def cancel(event):
+            self.close_editor()
+
+        @self.kb.add("c-c", eager=True)
+        def interrupt(event):
+            if self.mode:
+                self.close_editor()
+            else:
+                safe(lambda: self.command("q"))

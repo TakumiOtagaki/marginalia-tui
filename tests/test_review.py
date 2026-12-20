@@ -1,0 +1,118 @@
+import json
+import os
+import sys
+import time
+
+import pexpect
+import pymupdf as pdf
+import pytest
+from pypdf import PdfReader
+
+from marginalia.graphics import Viewport, kitty
+from marginalia.review import Review
+
+
+def paper(path, lines=("New method is fast.", "Second line.")):
+    with pdf.open() as d:
+        for s in lines:
+            page = d.new_page()
+            page.insert_text((40, 70), s)
+        d.save(path)
+    return path
+
+
+def test_review(tmp_path):
+    path = paper(tmp_path / "test.pdf")
+    original = path.read_bytes()
+    r = Review(path)
+    with pytest.raises(ValueError, match="already open"):
+        Review(path)
+    r.add(0, "comment", "要出典\n検証", (1, 0))
+    r.add(0, "box", "図を追加", point=[110, 140])
+    r.add(1, "mark", span=(0, 0))
+    assert r.export() == 3
+    assert path.read_bytes() == original
+    assert "New method" in r.md.read_text()
+    pdfnotes = [a.get_object() for a in PdfReader(r.output).pages[0]["/Annots"]]
+    assert [a["/Contents"] for a in pdfnotes] == ["要出典\n検証", "図を追加"]
+    assert all("/AP" in a for a in pdfnotes)
+    with pytest.raises(FileExistsError):
+        r.export()
+    paper(path, ("A new page.", "New method is fast.", "Second line.", "Second line."))
+    assert r.load()
+    assert r.notes[0]["page"] == 1 and not r.notes[0]["stale"]
+    assert r.notes[1]["stale"] and r.notes[2]["stale"]
+    assert r.export(True) == 1
+    r.lock.close()
+    assert Review(path).notes == r.notes
+
+
+def test_viewport(tmp_path):
+    r = Review(paper(tmp_path / "demo.pdf"))
+    v = Viewport(r.doc[0], 80, 30, 1, 0, 0, (9, 18))
+    x, y = v.screen([50, 66])
+    assert v.point(x, y) == pytest.approx([50, 66], abs=9)
+    png = v.render([], [[40, 60, 85, 72]])
+    assert png.startswith(b"\x89PNG")
+    assert "a=T" in kitty(png, 80, 30)
+
+
+def test_terminal(tmp_path):
+    path = paper(tmp_path / "test.pdf")
+
+    def start():
+        child = pexpect.spawn(
+            sys.executable,
+            ["-m", "marginalia.cli", str(path), "--view", "text"],
+            dimensions=(24, 100),
+            env={**os.environ, "TERM": "xterm-256color", "PROMPT_TOOLKIT_NO_CPR": "1"},
+            encoding="utf8",
+            timeout=4,
+        )
+        child.expect("Marginalia")
+        return child
+
+    child = start()
+    child.send("a1\rc日本語の指示\r")
+    child.expect("保存済み")
+    child.kill(9)
+    child.close()
+    child = start()
+    child.expect("日本語の指示")
+    child.send("\x1b[<0;8;2M\x1b[<32;14;2M\x1b[<0;14;2mh")
+    time.sleep(0.25)
+    child.send("eq")
+    child.expect(pexpect.EOF)
+    child.close()
+    assert child.exitstatus == 0
+    notes = json.loads(path.with_suffix(".review.json").read_text())["notes"]
+    assert notes[0]["quote"] == "New method is fast."
+    assert notes[1]["quote"] == "New method"
+    assert path.with_suffix(".annotated.pdf").exists()
+
+
+def test_graphics_terminal(tmp_path):
+    path = paper(tmp_path / "figure.pdf")
+    child = pexpect.spawn(
+        sys.executable,
+        ["-m", "marginalia.cli", str(path), "--view", "kitty"],
+        dimensions=(24, 100),
+        env={**os.environ, "TERM": "xterm-256color", "PROMPT_TOOLKIT_NO_CPR": "1"},
+        encoding="utf8",
+        timeout=5,
+    )
+    child.expect_exact("\x1b_Ga=T")
+    child.send("\x1b[<0;16;11M\x1b[<0;16;11mt図の説明を追加\r")
+    child.expect("保存済み")
+    child.expect_exact("\x1b_Ga=T")
+    child.send("eq")
+    child.expect(pexpect.EOF)
+    child.close()
+    assert child.exitstatus == 0
+    a = (
+        PdfReader(path.with_suffix(".annotated.pdf"))
+        .pages[0]["/Annots"][0]
+        .get_object()
+    )
+    assert a["/Subtype"] == "/FreeText"
+    assert a["/Contents"] == "図の説明を追加"
