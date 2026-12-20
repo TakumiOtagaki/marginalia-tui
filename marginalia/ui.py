@@ -229,7 +229,6 @@ class Reader(UIControl):
                     for i, v in self.views.items()
                 ),
                 self.span,
-                tuple(self.point or []),
             )
         else:
             self.rows = flow(self.words, self.w - 7)
@@ -504,20 +503,13 @@ class Reader(UIControl):
         if frame:
             try:
                 # Retain the visible image until its replacement is fully sent.
-                if not self.last_frame or frame[:-2] != self.last_frame[:-2]:
+                if not self.last_frame or frame[:-1] != self.last_frame[:-1]:
                     command, next_base, cleanup = self.page_command(frame)
                     retire += cleanup
-                if self.span or self.point:
-                    selected = (
-                        selection(self.words, *self.span)["rects"] if self.span else []
-                    )
-                    notes = (
-                        [{"point": self.point, "rects": []}]
-                        if self.point and not self.span
-                        else []
-                    )
+                if self.span:
+                    selected = selection(self.words, *self.span)["rects"]
                     next_overlay = 3 if self.overlay_slot == 2 else 2
-                    layer = self.view.render(notes, selected, overlay=True)
+                    layer = self.view.render([], selected, overlay=True)
                     command += kitty(
                         layer,
                         self.view.width,

@@ -140,6 +140,15 @@ def test_click_and_page_swap(tmp_path, monkeypatch):
 
     first = paint()
     base = reader.base_slot
+    reader.point = [120, 160]
+    before = len(commands)
+    paint()
+    assert len(commands) == before
+    reader.add("comment", "余白のコメント")
+    assert reader.r.notes[-1]["point"] == [120, 160]
+    reader.command("u")
+    paint()
+    base = reader.base_slot
     reader.span = (0, 1)
     click = paint()
     assert "z=2," in click and "z=1," not in click
