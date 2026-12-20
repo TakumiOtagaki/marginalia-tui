@@ -1,5 +1,6 @@
 import re
 import time
+from collections import OrderedDict
 
 import pymupdf as pdf
 from prompt_toolkit import Application
@@ -11,7 +12,7 @@ from prompt_toolkit.mouse_events import MouseEventType as Mouse
 from prompt_toolkit.widgets import TextArea
 from wcwidth import wcwidth
 
-from .graphics import DELETE, Viewport, cell_size, kitty
+from .graphics import Viewport, cell_size, delete, kitty
 from .review import selection
 
 BG = "bg:#101922 #dbe5ea"
@@ -74,6 +75,9 @@ class Reader(UIControl):
         self.query = ""
         self.last_frame = self.frame = None
         self.serial = 0
+        self.base_slot = 0
+        self.overlay_slot = None
+        self.cache = OrderedDict()
         self.dirty = False
         self.editor = TextArea(multiline=True, height=3, style="bg:#223949 #ffffff")
         self.kb = KeyBindings()
@@ -205,6 +209,8 @@ class Reader(UIControl):
                 self.zoom,
                 self.scroll,
                 self.pan,
+                self.view.factor,
+                self.view.sy,
                 self.span,
                 tuple(self.point or []),
             )
@@ -308,16 +314,41 @@ class Reader(UIControl):
         frame = None if app.is_done else self.frame
         if frame == self.last_frame:
             return
-        command = DELETE if self.last_frame else ""
+        command = ""
+        retire = delete(self.overlay_slot) if self.overlay_slot is not None else ""
+        next_overlay = None
+        next_base = self.base_slot
         if frame:
-            selected = selection(self.words, *self.span)["rects"] if self.span else []
-            notes = self.current()
-            if self.point:
-                notes.append(dict(point=self.point, rects=[]))
             try:
-                command += kitty(
-                    self.view.render(notes, selected), self.w, self.view.height
-                )
+                # Retain the visible image until its replacement is fully sent.
+                if not self.last_frame or frame[:-2] != self.last_frame[:-2]:
+                    next_base = 1 - self.base_slot
+                    key = (self.r.digest, frame[1:-2], repr(self.current()))
+                    png = self.cache.pop(key, None)
+                    if png is None:
+                        png = self.view.render(self.current(), [])
+                    self.cache[key] = png
+                    while (
+                        len(self.cache) > 12
+                        or sum(map(len, self.cache.values())) > 32 * 1024**2
+                    ):
+                        self.cache.popitem(last=False)
+                    command = kitty(png, self.w, self.view.height, slot=next_base)
+                    if self.last_frame:
+                        retire += delete(self.base_slot)
+                if self.span or self.point:
+                    selected = (
+                        selection(self.words, *self.span)["rects"] if self.span else []
+                    )
+                    notes = (
+                        [{"point": self.point, "rects": []}]
+                        if self.point and not self.span
+                        else []
+                    )
+                    next_overlay = 3 if self.overlay_slot == 2 else 2
+                    layer = self.view.render(notes, selected, overlay=True)
+                    command += kitty(layer, self.w, self.view.height, slot=next_overlay)
+                self.base_slot = next_base
             except (
                 OSError,
                 ValueError,
@@ -329,6 +360,11 @@ class Reader(UIControl):
                 self.status = str(exc)
                 app.invalidate()
                 frame = None
+        if not frame:
+            command = delete(self.base_slot)
+            next_overlay = None
+        command += retire
+        self.overlay_slot = next_overlay
         # tmux 3.2a discards queued output above eight bytes per screen cell.
         # Flush complete DCS packets separately so the outer client can drain.
         if command.startswith("\033Ptmux;"):

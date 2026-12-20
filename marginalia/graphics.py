@@ -56,14 +56,16 @@ def pane_origin():
         return 0, 0
 
 
-IMAGE_ID = 73451 + os.getpid() if os.getenv("TMUX") else 73451
+IMAGE_ID = 73451 + 4 * os.getpid() if os.getenv("TMUX") else 73451
 
 
-def kitty(png, cols, rows, x=0):
+def kitty(png, cols, rows, x=0, *, slot=0):
     data = base64.b64encode(png).decode()
     left, top = pane_origin()
     packets = []
-    params = f"a=T,f=100,i={IMAGE_ID},q=2,C=1,c={cols},r={rows},"
+    params = (
+        f"a=T,f=100,i={IMAGE_ID + slot},z={1 + slot // 2},q=2,C=1,c={cols},r={rows},"
+    )
     for i in range(0, len(data), 4096):
         chunk = (
             f"\033_G{params}m={int(i + 4096 < len(data))};{data[i : i + 4096]}\033\\"
@@ -76,7 +78,8 @@ def kitty(png, cols, rows, x=0):
     return "".join(packets)
 
 
-DELETE = passthrough(f"\033_Ga=d,d=I,i={IMAGE_ID},q=2\033\\")
+def delete(slot):
+    return passthrough(f"\033_Ga=d,d=I,i={IMAGE_ID + slot},q=2\033\\")
 
 
 class Viewport:
@@ -104,13 +107,22 @@ class Viewport:
         pt = pdf.Point(point) * self.page.rotation_matrix
         return int(pt.x * self.scale), int(pt.y * self.sy)
 
-    def render(self, notes, selected):
+    def render(self, notes, selected, *, overlay=False):
         # Draw only in a temporary single-page document. Never mutate the source.
         with pdf.open() as work:
-            work.insert_pdf(
-                self.page.parent, from_page=self.page.number, to_page=self.page.number
-            )
-            page = work[0]
+            if overlay:
+                bounds = self.page.rect * self.page.derotation_matrix
+                page = work.new_page(width=bounds.width, height=bounds.height)
+                page.set_rotation(self.page.rotation)
+            elif not notes and not selected:
+                page = self.page
+            else:
+                work.insert_pdf(
+                    self.page.parent,
+                    from_page=self.page.number,
+                    to_page=self.page.number,
+                )
+                page = work[0]
             for n in notes:
                 for rect in n["rects"]:
                     page.draw_rect(
@@ -132,6 +144,7 @@ class Viewport:
                 (self.pan + self.width) / self.scale,
                 (self.scroll + self.height) / self.sy,
             )
+            scale = min(self.factor, self.scale * 5) if overlay else self.factor
             return page.get_pixmap(
-                matrix=pdf.Matrix(self.factor, self.factor), clip=clip
+                matrix=pdf.Matrix(scale, scale), clip=clip, alpha=overlay
             ).tobytes("png")

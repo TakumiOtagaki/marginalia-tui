@@ -116,3 +116,40 @@ def test_graphics_terminal(tmp_path):
     )
     assert a["/Subtype"] == "/FreeText"
     assert a["/Contents"] == "図の説明を追加"
+
+
+def test_click_and_page_swap(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from marginalia import ui
+    from marginalia.graphics import delete
+
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.setattr(ui, "cell_size", lambda: (10, 20))
+    reader = ui.Reader(Review(paper(tmp_path / "test.pdf")), True)
+    commands = []
+    app = SimpleNamespace(
+        is_done=False,
+        output=SimpleNamespace(write_raw=commands.append, flush=lambda: None),
+    )
+
+    def paint():
+        reader.create_content(100, 25)
+        reader.paint(app)
+        return commands[-1]
+
+    first = paint()
+    base = reader.base_slot
+    reader.span = (0, 1)
+    click = paint()
+    assert "z=2," in click and "z=1," not in click
+    assert delete(base) not in click and len(click) < len(first)
+    reader.span = (0, 2)
+    drag = paint()
+    assert drag.index("a=T") < drag.index("a=d")
+    reader.page(1)
+    switch = paint()
+    assert switch.index("a=T") < switch.index(delete(base))
+    reader.page(0)
+    monkeypatch.setattr(Viewport, "render", lambda *a: pytest.fail("page not cached"))
+    assert paint() == first + delete(1 - base)
