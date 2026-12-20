@@ -4,6 +4,7 @@ import base64
 import fcntl
 import os
 import struct
+import subprocess
 import termios
 
 import pymupdf as pdf
@@ -25,17 +26,57 @@ def supported():
     )
 
 
+def passthrough(command):
+    if not os.getenv("TMUX"):
+        return command
+    return "\033Ptmux;" + command.replace("\033", "\033\033") + "\033\\"
+
+
+def pane_origin():
+    if not os.getenv("TMUX"):
+        return 0, 0
+    try:
+        output = subprocess.check_output(
+            [
+                "tmux",
+                "display-message",
+                "-p",
+                "-t",
+                os.environ["TMUX_PANE"],
+                "#{pane_left} #{pane_top} #{status-position} #{status}",
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=1,
+        )
+        left, top, position, status = output.split()
+        extra = {"off": "0", "on": "1"}.get(status, status)
+        return int(left), int(top) + (int(extra) if position == "top" else 0)
+    except (KeyError, ValueError, OSError, subprocess.SubprocessError):
+        return 0, 0
+
+
+IMAGE_ID = 73451 + os.getpid() if os.getenv("TMUX") else 73451
+
+
 def kitty(png, cols, rows, x=0):
     data = base64.b64encode(png).decode()
-    cmd = f"\0337\033[2;{x + 1}H"
-    params = f"a=T,f=100,i=73451,q=2,C=1,c={cols},r={rows},"
+    left, top = pane_origin()
+    packets = []
+    params = f"a=T,f=100,i={IMAGE_ID},q=2,C=1,c={cols},r={rows},"
     for i in range(0, len(data), 4096):
-        cmd += f"\033_G{params}m={int(i + 4096 < len(data))};{data[i : i + 4096]}\033\\"
+        chunk = (
+            f"\033_G{params}m={int(i + 4096 < len(data))};{data[i : i + 4096]}\033\\"
+        )
+        # tmux may move the cursor between packets. Position on placement.
+        if i + 4096 >= len(data):
+            chunk = f"\0337\033[{top + 2};{left + x + 1}H" + chunk + "\0338"
+        packets.append(passthrough(chunk))
         params = ""
-    return cmd + "\0338"
+    return "".join(packets)
 
 
-DELETE = "\033_Ga=d,d=I,i=73451,q=2\033\\"
+DELETE = passthrough(f"\033_Ga=d,d=I,i={IMAGE_ID},q=2\033\\")
 
 
 class Viewport:

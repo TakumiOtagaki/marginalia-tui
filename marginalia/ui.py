@@ -1,4 +1,5 @@
 import re
+import time
 
 import pymupdf as pdf
 from prompt_toolkit import Application
@@ -328,8 +329,16 @@ class Reader(UIControl):
                 self.status = str(exc)
                 app.invalidate()
                 frame = None
-        app.output.write_raw(command)
-        app.output.flush()
+        # tmux 3.2a discards queued output above eight bytes per screen cell.
+        # Flush complete DCS packets separately so the outer client can drain.
+        if command.startswith("\033Ptmux;"):
+            for packet in command.split("\033Ptmux;")[1:]:
+                time.sleep(0.003)
+                app.output.write_raw("\033Ptmux;" + packet)
+                app.output.flush()
+        else:
+            app.output.write_raw(command)
+            app.output.flush()
         self.last_frame = frame
 
     def hit(self, x, y):
@@ -529,6 +538,8 @@ class Reader(UIControl):
                 0, min(5, self.zoom_index + (-1 if key == "-" else 1))
             )
             self.scroll = int(self.scroll * self.zoom / old)
+        elif key == "R":
+            self.serial += 1
         elif key == "v":
             self.graphics = not self.graphics
             self.scroll = 0
@@ -616,7 +627,7 @@ class Reader(UIControl):
             def act(event):
                 safe(lambda: self.command(key))
 
-        for key in list("q?b jkhctgsrenv/+-=[]aixdmHL") + [
+        for key in list("Rq?b jkhctgsrenv/+-=[]aixdmHL") + [
             "right",
             "left",
             "up",

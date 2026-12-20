@@ -15,7 +15,7 @@ marginalia ~/Downloads/paper.pdf
 
 インストールせずに試す場合はプロジェクト内で `uv run marginalia paper.pdf` を実行してください。
 
-- **Ghostty / Kitty** では PDF の図表を含む紙面が開きます。tmux の外で起動してください。ツールバーに PDF と表示されます。
+- **Ghostty / Kitty** では PDF の図表を含む紙面が開きます。tmux 内では下記のオプションを指定してください。ツールバーに PDF と表示されます。
 - **macOS 標準ターミナル** では行番号付きの本文が開きます。文字を抽出できないスキャンや図の確認には紙面表示が必要です。マウスを使えない場合は行番号か検索で選択できます。
 - 表示が合わなければ `--view text` または `--view kitty` で指定できます。表示領域は 100 列 × 30 行以上を推奨します。
 
@@ -74,3 +74,9 @@ uv run ruff check marginalia tests
 ```
 
 テストではサンプル文書を生成し、原本の保全、同時編集防止、引用の再配置、疑似端末での強制終了と復元、マウス入力、Kitty 画像出力、別ライブラリによる PDF 注釈の読み取りを確認します。実端末の IME や画像の描画は環境に依存します。
+
+## Ghostty → SSH → tmux
+
+接続先で Ghostty の terminfo がない場合は `TERM=xterm-256color tmux attach` で接続します。tmux 3.2a は設定変更不要です。3.3 以降では信頼できるセッションで `tmux set -w allow-passthrough on` を実行します。
+
+tmux 内では自動判定は TEXT です。画像表示は `marginalia --view kitty paper.pdf` で起動します。端末に直接画像を送るため、再接続やペイン切替で消えた場合は大文字の `R` で再描画してください。ずれる場合は Ctrl-b → z でペインを最大化して R を押してください。多重 tmux は対象外です。通信が遅い場合は v で本文表示に切り替えられます。
