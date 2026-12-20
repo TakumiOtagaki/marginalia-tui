@@ -353,10 +353,15 @@ class Reader(UIControl):
             v = Viewport(self.r.doc[i], cols, self.h, self.zoom, scroll, self.pan, cell)
             if not self.streaming:
                 rect = v.page.rect
+                # Two narrower columns share the normal three-page pixel budget.
+                if spread:
+                    pixels = max(640, cols * max(14, cell[0]))
+                    budget = 2800000
+                else:
+                    pixels = max(1200, cols * 14)
+                    budget = 5600000
                 v.factor = min(
-                    4,
-                    max(1200, cols * 14) / rect.width,
-                    (5600000 / rect.get_area()) ** 0.5,
+                    4, pixels / rect.width, (budget / rect.get_area()) ** 0.5
                 )
             return v
 
@@ -461,7 +466,8 @@ class Reader(UIControl):
                 base = slot
         retired = self.visible_slots - active
         discarded = set()
-        while len(self.resident) > max(3, len(active)):
+        capacity = 6 if self.layout_mode == "spread" else 3
+        while len(self.resident) > max(capacity, len(active)):
             _, slot = self.resident.popitem(last=False)
             discarded.add(slot)
         cleanup = "".join(
@@ -639,7 +645,16 @@ class Reader(UIControl):
         if not self.graphics:
             return 1
         now = time.monotonic()
-        if key != self.motion_key or now - self.last_motion > 0.095:
+        turning = self.layout_mode == "spread" and key in (
+            "right",
+            "left",
+            " ",
+            "pagedown",
+            "pageup",
+        )
+        if key != self.motion_key or now - self.last_motion > (
+            0.18 if turning else 0.095
+        ):
             # Reversing is still motion. Let the first reverse frame through
             # immediately, without triggering a full-resolution upload.
             self.next_preview = 0.0
@@ -647,12 +662,14 @@ class Reader(UIControl):
         self.motion_key = key
         self.last_motion = now
         self.ticks += 1
-        if self.ticks < 4 and not self.skimming:
+        if self.ticks < (2 if turning else 4) and not self.skimming:
             return 1
         self.skimming = True
         if self.settle:
             self.settle.cancel()
-        self.settle = asyncio.get_running_loop().call_later(0.13, self.finish_motion)
+        self.settle = asyncio.get_running_loop().call_later(
+            0.19 if turning else 0.13, self.finish_motion
+        )
         return min(max(2, self.h // 4), 2 ** min(4, self.ticks // 4))
 
     def move(self, amount):
@@ -842,6 +859,8 @@ class Reader(UIControl):
             "K",
             "right",
             "left",
+            "pageup",
+            "pagedown",
             " ",
         ):
             self.finish_motion()

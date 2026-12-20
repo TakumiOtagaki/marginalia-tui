@@ -388,3 +388,29 @@ def test_reverse_before_next_frame(tmp_path, monkeypatch):
         assert not reader.skimming and reader.scroll == end - 1
 
     asyncio.run(burst())
+
+
+def test_spread_round_trip(tmp_path, monkeypatch):
+    from marginalia import ui
+
+    monkeypatch.setattr(ui, "cell_size", lambda: (10, 20))
+    monkeypatch.delenv("MARGINALIA_STREAM", raising=False)
+    r = Review(paper(tmp_path / "pairs.pdf", [str(i) for i in range(10)]))
+    reader = ui.Reader(r, True)
+    reader.command("2")
+    for i in (0, 2, 4, 6, 8):
+        reader.page(i)
+        reader.create_content(130, 35)
+        cmd, _, _ = reader.page_command(reader.frame)
+        assert len(reader.resident) <= 6
+        assert len(reader.visible_slots) == 2
+    for i in (6, 4, 6, 8):
+        reader.page(i)
+        reader.create_content(130, 35)
+        cmd, _, _ = reader.page_command(reader.frame)
+        assert cmd.count("a=p,") == 2 and "a=T," not in cmd
+    reader.page(6)
+    r.add(6, "comment", "check", span=(0, 0))
+    reader.create_content(130, 35)
+    cmd, _, _ = reader.page_command(reader.frame)
+    assert cmd.count("a=T,") == 1 and cmd.count("a=p,") == 1
