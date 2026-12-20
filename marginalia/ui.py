@@ -5,7 +5,6 @@ import time
 from collections import OrderedDict, deque
 from copy import deepcopy
 
-import pymupdf as pdf
 from prompt_toolkit import Application
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.key_binding import KeyBindings
@@ -564,10 +563,9 @@ class Reader(UIControl):
 
     def hit(self, x, y):
         if self.graphics:
-            point = pdf.Point(self.view.point(x, y))
-            for i, w in enumerate(self.words):
-                if point in pdf.Rect(w[:4]):
-                    return i
+            return self.view.nearest_word(
+                self.words, x, y, dragging=self.drag and self.span is not None
+            )
         elif 0 <= self.scroll + y < len(self.rows):
             row = self.rows[self.scroll + y]
             return min(
@@ -582,10 +580,14 @@ class Reader(UIControl):
         if action in (Mouse.SCROLL_DOWN, Mouse.SCROLL_UP):
             direction = 1 if action == Mouse.SCROLL_DOWN else -1
             self.move(direction * self.motion(action))
-        elif self.skimming:
-            self.finish_motion()
+            self.app.invalidate()
             return
-        elif x >= self.w:
+        if self.skimming:
+            self.finish_motion()
+            # Never select on a page that hasn't reached the screen yet.
+            if action != Mouse.MOUSE_DOWN or self.frame != self.last_frame:
+                return
+        if x >= self.w:
             if action == Mouse.MOUSE_DOWN and y in self.targets:
                 self.jump(self.targets[y])
         elif 0 <= y < self.h:
@@ -609,16 +611,20 @@ class Reader(UIControl):
             if action == Mouse.MOUSE_DOWN:
                 self.clear()
                 i = self.hit(x, y)
-                self.drag = i is not None
+                self.drag = i is not None or self.graphics
                 if self.graphics:
                     self.point = self.view.point(x, y) if y < self.view.height else None
-                if self.drag:
+                if i is not None:
                     self.span = (i, i)
                 self.status = "c コメント   h マーカー   S 取り消し線   t テキスト枠"
             elif self.drag:
                 i = self.hit(x, y)
                 if i is not None:
-                    self.span = (self.span[0], i)
+                    if self.span is None:
+                        self.span = (i, i)
+                        self.point = self.view.point(x, y)
+                    else:
+                        self.span = (self.span[0], i)
                 if action == Mouse.MOUSE_UP:
                     self.drag = False
         if action == Mouse.MOUSE_UP:

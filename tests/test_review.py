@@ -458,3 +458,78 @@ def test_strike_and_history(tmp_path):
     reader.command("d")
     reader.command("u")
     assert [n["id"] for n in r.notes] == [1, 2]
+
+
+def test_snap_word_edges(tmp_path):
+    r = Review(paper(tmp_path / "snap.pdf"))
+    v = Viewport(r.doc[0], 100, 25, 1, 0, 0, (10, 20))
+    px, py = v.point(20, 8)
+
+    def word(x, y, width=12):
+        return (px + x, py + y, px + x + width, py + y + 10)
+
+    words = [word(-15, -4), word(2, -4)]
+    assert v.nearest_word(words, 20, 8) == 1
+    assert v.nearest_word([word(-4, 5)], 20, 8) == 0
+    assert v.nearest_word([word(1, -4), word(-4, -3)], 20, 8) == 1
+    assert v.nearest_word([word(10, -4)], 20, 8) is None
+    assert v.nearest_word([word(10, -4)], 20, 8, True) == 0
+    assert v.nearest_word([word(36, -4)], 20, 8, True) is None
+    assert v.nearest_word([], 20, 8) is None
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_drag_from_margin(tmp_path, monkeypatch, rotation):
+    from types import SimpleNamespace
+
+    from marginalia import ui
+
+    monkeypatch.setattr(ui, "cell_size", lambda: (10, 20))
+    path = tmp_path / "drag.pdf"
+    with pdf.open() as d:
+        page = d.new_page(width=400, height=400)
+        page.insert_text((80, 120), "First second third", fontsize=18)
+        page.set_rotation(rotation)
+        d.save(path)
+    reader = ui.Reader(Review(path), True)
+    reader.app = SimpleNamespace(invalidate=lambda: None)
+    reader.create_content(140, 60)
+    v = reader.view
+
+    def mouse(action, pt):
+        x, y = v.screen(pt)
+        reader.mouse_handler(
+            SimpleNamespace(
+                position=SimpleNamespace(x=x + v.x, y=y + 1 + v.y), event_type=action
+            )
+        )
+
+    mouse(ui.Mouse.MOUSE_DOWN, (20, 110))
+    mouse(ui.Mouse.MOUSE_UP, (20, 110))
+    assert reader.span is None and reader.point
+    mouse(ui.Mouse.MOUSE_DOWN, (20, 110))
+    mouse(ui.Mouse.MOUSE_MOVE, (90, 110))
+    mouse(ui.Mouse.MOUSE_UP, (199, 110))
+    assert reader.span == (0, 2)
+
+
+def test_click_after_fast_scroll(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from marginalia import ui
+
+    monkeypatch.setattr(ui, "cell_size", lambda: (10, 20))
+    reader = ui.Reader(Review(paper(tmp_path / "stop.pdf")), True)
+    reader.app = SimpleNamespace(invalidate=lambda: None)
+    reader.create_content(120, 30)
+    x, y = reader.view.screen((50, 65))
+    click = SimpleNamespace(
+        position=SimpleNamespace(x=x, y=y + 1), event_type=ui.Mouse.MOUSE_DOWN
+    )
+    reader.skimming = True
+    reader.mouse_handler(click)
+    assert reader.span is None
+    reader.skimming = True
+    reader.last_frame = reader.frame
+    reader.mouse_handler(click)
+    assert reader.span == (0, 0)

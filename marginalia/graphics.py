@@ -113,13 +113,56 @@ class Viewport:
         self.pan = min(max(pan, 0), max(0, int(cols * (zoom - 1))))
         self.factor = min(4, self.scale * max(cw, 14))
 
+    def cell_metrics(self):
+        # The final partial row is stretched by the terminal to a whole cell.
+        rect = self.page.rect
+        dx = (
+            min(self.width / self.scale, rect.width - self.pan / self.scale)
+            / self.width
+        )
+        dy = (
+            min(self.height / self.sy, rect.height - self.scroll / self.sy)
+            / self.height
+        )
+        return dx, dy
+
     def point(self, x, y):
+        dx, dy = self.cell_metrics()
         return list(
             pdf.Point(
-                (x + self.pan + 0.5) / self.scale, (y + self.scroll + 0.5) / self.sy
+                self.pan / self.scale + (x + 0.5) * dx,
+                self.scroll / self.sy + (y + 0.5) * dy,
             )
             * self.page.derotation_matrix
         )
+
+    def nearest_word(self, words, x, y, dragging=False):
+        px, py = self.point(x, y)
+        dx, dy = self.cell_metrics()
+        if self.page.rotation in (90, 270):
+            dx, dy = dy, dx
+        best = None
+        rank = None
+        for i, w in enumerate(words):
+            left, top, right, bottom = w[:4]
+            height = max(1, bottom - top)
+            gap_y = max(top - py, py - bottom, 0)
+            if gap_y > dy * 0.5 + min(4, height * 0.22):
+                continue
+            gap_x = max(left - px, px - right, 0)
+            tolerance = min(14, height) if dragging else min(6, height * 0.4)
+            if gap_x > dx * 0.5 + tolerance:
+                continue
+            # Prefer a direct hit, then a nearby word on the same line.
+            score = (
+                bool(gap_x or gap_y),
+                (gap_x / dx) ** 2 + 4 * (gap_y / dy) ** 2,
+                abs(py - (top + bottom) / 2) / height,
+                abs(px - (left + right) / 2),
+            )
+            if rank is None or score < rank:
+                best, rank = i, score
+        return best
 
     def screen(self, point):
         pt = pdf.Point(point) * self.page.rotation_matrix
