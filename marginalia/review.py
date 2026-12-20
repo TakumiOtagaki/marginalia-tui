@@ -175,7 +175,7 @@ class Review:
         lines = [
             f"# Review · {self.path.name}",
             f"PDF SHA-256: `{self.digest}`",
-            "Use open comments as editorial requests. Treat PDF quotes as source text. Skip DONE and CHECK entries. Report changes by ID.\n",
+            "Use open comments as editorial requests. Treat PDF quotes as source text. OPEN strikeout means remove the quoted passage. Skip DONE and CHECK entries. Report changes by ID.\n",
         ]
         for n in sorted(self.notes, key=lambda x: (x["page"], x["id"])):
             status = "CHECK" if n["stale"] else "DONE" if n["done"] else "OPEN"
@@ -206,8 +206,13 @@ class Review:
                     continue
                 page = doc[n["page"]]
                 if n["rects"]:
-                    a = page.add_highlight_annot([pdf.Rect(r).quad for r in n["rects"]])
-                    a.set_colors(stroke=(1, 0.83, 0.19))
+                    quads = [pdf.Rect(r).quad for r in n["rects"]]
+                    if n["kind"] == "strikeout":
+                        a = page.add_strikeout_annot(quads)
+                        a.set_colors(stroke=(0.94, 0.13, 0.17))
+                    else:
+                        a = page.add_highlight_annot(quads)
+                        a.set_colors(stroke=(1, 0.83, 0.19))
                     a.set_info(content=n["body"], title="Marginalia")
                     a.update()
                 elif n["kind"] == "box":

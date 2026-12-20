@@ -2,7 +2,8 @@ import asyncio
 import os
 import re
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
+from copy import deepcopy
 
 import pymupdf as pdf
 from prompt_toolkit import Application
@@ -81,6 +82,8 @@ class Reader(UIControl):
         self.query = ""
         self.last_frame = self.frame = None
         self.serial = 0
+        self.undo = deque(maxlen=200)
+        self.redo = deque(maxlen=200)
         self.last_motion = -1.0
         self.motion_key = None
         self.ticks = 0
@@ -191,7 +194,8 @@ class Reader(UIControl):
             for i, s in enumerate(
                 [
                     "  1 単ページ   2 見開き   3 連続表示",
-                    "  Drag 選択   h マーカー   c コメント   t テキスト枠",
+                    "  Drag 選択   h マーカー   S 取り消し線   c コメント   t テキスト枠",
+                    "  u 取り消し   U やり直し",
                     "  j/k スクロール   ←/→ 前後ページ   g ページ指定",
                     "  / 検索   n 次の一致   v 表示切替   +/- 拡大縮小",
                     "  [ ] 注釈移動   i 編集   d 削除   x 解決 / 再開",
@@ -244,6 +248,12 @@ class Reader(UIControl):
                     - self.h // 3
                 )
             self.scroll = max(0, min(self.limit, self.scroll))
+            struck = {
+                i
+                for n in self.current()
+                if n["kind"] == "strikeout" and n["rects"]
+                for i in range(n["start"], n["end"] + 1)
+            }
             marked = {
                 i
                 for note in self.current()
@@ -256,6 +266,8 @@ class Reader(UIControl):
                     style = (
                         FOCUS
                         if self.span and min(self.span) <= i <= max(self.span)
+                        else "bg:#442531 #ff9898 strike"
+                        if i in struck
                         else GOLD
                         if i in marked
                         else BG
@@ -289,7 +301,7 @@ class Reader(UIControl):
                 (
                     BAR,
                     fit(
-                        "  c Comment   h Mark   t Box   / Find   [ ] Notes   e Export   ? Help   q Quit",
+                        "  c Note  h Mark  S Strike  u Undo  U Redo  t Box  / Find  e Export  ? Help  q Quit",
                         width,
                     ),
                 )
@@ -602,7 +614,7 @@ class Reader(UIControl):
                     self.point = self.view.point(x, y) if y < self.view.height else None
                 if self.drag:
                     self.span = (i, i)
-                self.status = "c コメント   h マーカー   t テキスト枠"
+                self.status = "c コメント   h マーカー   S 取り消し線   t テキスト枠"
             elif self.drag:
                 i = self.hit(x, y)
                 if i is not None:
@@ -772,6 +784,34 @@ class Reader(UIControl):
         self.dirty = False
         self.status = "✓ 保存済み  ·  " + self.r.md.name
 
+    def remember(self, note, added=False):
+        # Store just the affected annotation. IDs are never reused after undo.
+        self.undo.append(
+            (self.r.notes.index(note), note["id"], None if added else deepcopy(note))
+        )
+        self.redo.clear()
+
+    def restore(self, redo):
+        src, dst = (self.redo, self.undo) if redo else (self.undo, self.redo)
+        label = "やり直し" if redo else "取り消し"
+        if not src:
+            self.status = label + "できる操作がありません"
+            return
+        index, ident, previous = src.pop()
+        notes = self.r.notes
+        current = (
+            notes.pop(index)
+            if index < len(notes) and notes[index]["id"] == ident
+            else None
+        )
+        dst.append((index, ident, current))
+        if previous is not None:
+            notes.insert(index, previous)
+        self.clear()
+        self.active = previous
+        self.save()
+        self.status = f"✓ {label} R{ident:03}  ·  保存済み"
+
     def add(self, kind, body):
         span = self.span if kind != "box" else None
         point = None if span else self.point
@@ -780,6 +820,7 @@ class Reader(UIControl):
         self.dirty = True
         self.serial += 1
         note = self.r.add(self.p, kind, body, span, point)
+        self.remember(note, added=True)
         self.dirty = False
         self.clear()
         self.active = note
@@ -809,20 +850,26 @@ class Reader(UIControl):
             n = next((item for item in self.repair if item["id"] == int(body)), None)
             if not n:
                 raise ValueError("Unknown CHECK ID")
+            if n["kind"] == "strikeout" and not self.span:
+                raise ValueError("取り消し線の範囲を選択してください")
             if n["kind"] == "box" or not self.span:
                 if not self.point and not self.span:
                     raise ValueError("Select a position first")
+                self.remember(n)
                 n.update(
                     point=self.point or list(self.words[self.span[0]][:2]),
                     rects=[],
                     quote="",
                 )
             else:
+                self.remember(n)
                 n.update(point=None, **selection(self.words, *self.span))
             n.update(page=self.p, stale=False)
             self.save()
             self.jump(n)
         elif mode == "Edit":
+            if body != self.active["body"]:
+                self.remember(self.active)
             self.active["body"] = body
             self.save()
         else:
@@ -956,9 +1003,11 @@ class Reader(UIControl):
             self.ask("Search")
         elif key == "n":
             self.find()
-        elif key == "h":
+        elif key in ("u", "U"):
+            self.restore(key == "U")
+        elif key in ("h", "S"):
             if self.span:
-                self.add("mark", "")
+                self.add("strikeout" if key == "S" else "mark", "")
             else:
                 self.status = "先に本文を選択してください"
         elif key == "c":
@@ -969,7 +1018,9 @@ class Reader(UIControl):
             self.save()
         elif key == "r":
             self.save()
-            self.r.load()
+            if self.r.load():
+                self.undo.clear()
+                self.redo.clear()
             self.page(min(self.p, len(self.r.doc) - 1))
             self.status = "Reloaded · CHECK " + str(
                 sum(n["stale"] for n in self.r.notes)
@@ -999,9 +1050,11 @@ class Reader(UIControl):
             elif key == "i":
                 self.ask("Edit", self.active["body"])
             elif key == "x":
+                self.remember(self.active)
                 self.active["done"] = not self.active["done"]
                 self.save()
             elif pending == "d":
+                self.remember(self.active)
                 self.r.notes.remove(self.active)
                 self.clear()
                 self.save()
@@ -1031,7 +1084,7 @@ class Reader(UIControl):
             def act(event):
                 safe(lambda: self.command(key))
 
-        for key in list("1230JKRq?b jkhctgsrenv/+-=[]aixdmHL") + [
+        for key in list("SuU1230JKRq?b jkhctgsrenv/+-=[]aixdmHL") + [
             "right",
             "left",
             "up",

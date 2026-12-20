@@ -414,3 +414,47 @@ def test_spread_round_trip(tmp_path, monkeypatch):
     reader.create_content(130, 35)
     cmd, _, _ = reader.page_command(reader.frame)
     assert cmd.count("a=T,") == 1 and cmd.count("a=p,") == 1
+
+
+def test_strike_and_history(tmp_path):
+    from marginalia.ui import Reader
+
+    r = Review(paper(tmp_path / "notes.pdf"))
+    reader = Reader(r, False)
+    reader.span = (0, 1)
+    reader.command("S")
+    assert "strikeout" in r.md.read_text() and "New method" in r.md.read_text()
+    assert reader.create_content(100, 24).get_line(1)[1][0].endswith("strike")
+    assert r.export() == 1
+    a = PdfReader(r.output).pages[0]["/Annots"][0].get_object()
+    assert a["/Subtype"] == "/StrikeOut" and a["/AP"]
+    reader.command("i")
+    reader.editor.text = "重複なので削除"
+    reader.submit()
+    reader.command("x")
+    reader.command("d")
+    reader.command("d")
+    assert not r.notes
+    for body, done in [
+        ("重複なので削除", True),
+        ("重複なので削除", False),
+        ("", False),
+    ]:
+        reader.command("u")
+        assert r.notes[0]["done"] == done and r.notes[0]["body"] == body
+        assert json.loads(r.json.read_text())["notes"] == r.notes
+    reader.command("u")
+    assert not r.notes and "New method" not in r.md.read_text()
+    for _ in range(4):
+        reader.command("U")
+    assert not r.notes
+    reader.command("u")
+    reader.span = (1, 2)
+    reader.command("h")
+    reader.command("U")
+    assert [n["id"] for n in r.notes] == [1, 2]
+    reader.active = r.notes[0]
+    reader.command("d")
+    reader.command("d")
+    reader.command("u")
+    assert [n["id"] for n in r.notes] == [1, 2]

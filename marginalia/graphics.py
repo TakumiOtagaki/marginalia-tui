@@ -153,6 +153,16 @@ class Viewport:
                 page = work[0]
             for n in notes:
                 for rect in n["rects"]:
+                    if n.get("kind") == "strikeout":
+                        x0, y0, x1, y1 = rect
+                        y = (y0 + y1) / 2
+                        page.draw_line(
+                            (x0, y),
+                            (x1, y),
+                            color=(0.94, 0.13, 0.17),
+                            width=max(1, (y1 - y0) * 0.09),
+                        )
+                        continue
                     page.draw_rect(
                         rect, color=None, fill=(1, 0.78, 0.12), fill_opacity=0.38
                     )
