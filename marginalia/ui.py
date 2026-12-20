@@ -15,7 +15,7 @@ from prompt_toolkit.widgets import TextArea
 from wcwidth import wcwidth
 
 from .graphics import Viewport, cell_size, delete, hide, kitty, place
-from .review import selection
+from .review import box_rect, selection
 
 BG = "bg:#101922 #dbe5ea"
 BAR = "bg:#193040 #a5bdcc"
@@ -564,6 +564,36 @@ class Reader(UIControl):
                 row, key=lambda item: max(item[1] + 6 - x, x - item[1] - 5 - item[2])
             )[0]
 
+    def focus_annotation(self, word):
+        # Prefer visible boxes and pins over text behind them, and comments
+        # over plain marks. Do not jump: the clicked page is already visible.
+        matches = []
+        for n in reversed(self.current()):
+            if self.point and n.get("point"):
+                px, py = self.point
+                if n["kind"] == "box":
+                    rect = box_rect(self.view.page, n)
+                    if rect.x0 <= px <= rect.x1 and rect.y0 <= py <= rect.y1:
+                        matches.append((0, n))
+                else:
+                    dx, dy = self.view.cell_metrics()
+                    x, y = n["point"]
+                    if (
+                        max(0, abs(px - x) - dx / 2) ** 2
+                        + max(0, abs(py - y) - dy / 2) ** 2
+                        <= 25
+                    ):
+                        matches.append((0, n))
+            elif word is not None and n["rects"] and n["start"] <= word <= n["end"]:
+                matches.append((1 if n["body"] else 2, n))
+        if not matches:
+            return
+        self.active = min(matches, key=lambda item: item[0])[1]
+        self.show_side = True
+        self.status = f"R{self.active['id']:03}  ·  i 編集   " + (
+            self.active["body"] or self.active["quote"]
+        )
+
     def mouse_handler(self, event):
         if self.mode or self.help or not hasattr(self, "w"):
             return
@@ -602,6 +632,7 @@ class Reader(UIControl):
                 y -= self.view.y
             if action == Mouse.MOUSE_DOWN:
                 self.clear()
+                self.press_cell = (self.p, x, y)
                 i = self.hit(x, y)
                 self.drag = i is not None or self.graphics
                 if self.graphics:
@@ -618,6 +649,8 @@ class Reader(UIControl):
                     else:
                         self.span = (self.span[0], i)
                 if action == Mouse.MOUSE_UP:
+                    if self.press_cell == (self.p, x, y):
+                        self.focus_annotation(i)
                     self.drag = False
         if action == Mouse.MOUSE_UP:
             self.drag = False

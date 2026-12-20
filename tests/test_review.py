@@ -542,3 +542,52 @@ def test_click_after_fast_scroll(tmp_path, monkeypatch):
     reader.last_frame = reader.frame
     reader.mouse_handler(click)
     assert reader.span == (0, 0)
+
+
+@pytest.mark.parametrize("mode", ["1", "2", "3"])
+def test_click_annotation_in_pdf(tmp_path, monkeypatch, mode):
+    from types import SimpleNamespace
+
+    from marginalia import ui
+
+    monkeypatch.setattr(ui, "cell_size", lambda: (10, 20))
+    r = Review(paper(tmp_path / "focus.pdf"))
+    for _ in range(10):
+        r.add(0, "comment", "elsewhere", point=[220, 250])
+    note = r.add(1, "comment", "この箇所を修正", (0, 1))
+    r.add(1, "mark", span=(0, 1))
+    box = r.add(1, "box", "box", point=[70, 140])
+    pin = r.add(1, "comment", "pin", point=[250, 210])
+    reader = ui.Reader(r, True)
+    reader.app = SimpleNamespace(invalidate=lambda: None)
+    reader.command(mode)
+    if mode == "1":
+        reader.page(1)
+
+    def draw():
+        reader.create_content(160, 48)
+
+    draw()
+    if mode == "3":
+        reader.scroll = reader.view.total - 7
+        draw()
+
+    def mouse(action, pt):
+        v = reader.views[1]
+        x, y = v.screen(pt)
+        reader.mouse_handler(
+            SimpleNamespace(
+                position=SimpleNamespace(x=x + v.x, y=y + 1 + v.y), event_type=action
+            )
+        )
+
+    for pt, target in [((50, 65), note), ((150, 155), box), ((250, 210), pin)]:
+        mouse(ui.Mouse.MOUSE_DOWN, pt)
+        mouse(ui.Mouse.MOUSE_UP, pt)
+        draw()
+        assert reader.active == target
+        assert reader.targets[1] == target
+        assert reader.sidebar(38)[1][0] == ui.FOCUS
+    mouse(ui.Mouse.MOUSE_DOWN, (50, 65))
+    mouse(ui.Mouse.MOUSE_UP, (105, 65))
+    assert reader.active is None and reader.span == (0, 1)

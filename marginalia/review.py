@@ -46,7 +46,7 @@ def quoted(text):
     return "\n".join("> " + s for s in text.split("\n"))
 
 
-def draw_box(page, n):
+def box_rect(page, n):
     x, y = n["point"]
     bounds = page.rect * page.derotation_matrix
     width = min(185, bounds.width)
@@ -55,8 +55,12 @@ def draw_box(page, n):
         16 + 14 * sum(1 + len(s) // 15 for s in n["body"].split("\n")),
     )
     x, y = min(x, bounds.width - width), min(y, bounds.height - height)
+    return pdf.Rect(x, y, x + width, y + height)
+
+
+def draw_box(page, n):
     page.add_freetext_annot(
-        (x, y, x + width, y + height),
+        box_rect(page, n),
         n["body"],
         fontsize=10,
         fill_color=(1, 0.95, 0.72),
