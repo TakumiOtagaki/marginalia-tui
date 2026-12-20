@@ -350,3 +350,41 @@ def test_fast_scroll_settles(tmp_path, monkeypatch):
         assert reader.motion(event.event_type) == 1
 
     asyncio.run(burst())
+
+
+def test_reverse_before_next_frame(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from marginalia import ui
+
+    monkeypatch.setattr(ui, "cell_size", lambda: (10, 20))
+    reader = ui.Reader(Review(paper(tmp_path / "reverse.pdf")), True)
+    sent = []
+    reader.app = SimpleNamespace(
+        invalidate=lambda: None,
+        is_done=False,
+        output=SimpleNamespace(write_raw=sent.append, flush=lambda: None),
+    )
+
+    def draw():
+        reader.create_content(110, 27)
+        reader.paint(reader.app)
+
+    async def burst():
+        draw()
+        for _ in range(100):
+            reader.move(reader.motion(ui.Mouse.SCROLL_DOWN))
+        end = reader.view.total - reader.h
+        assert reader.scroll == end
+        draw()
+        reader.move(-reader.motion(ui.Mouse.SCROLL_UP))
+        draw()
+        assert reader.scroll == end - 1
+        assert reader.skimming
+        assert "a=p," in sent[-1] and "a=T," not in sent[-1]
+        await asyncio.sleep(0.17)
+        draw()
+        assert not reader.skimming and reader.scroll == end - 1
+
+    asyncio.run(burst())

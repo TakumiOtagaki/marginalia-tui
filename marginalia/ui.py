@@ -640,13 +640,14 @@ class Reader(UIControl):
             return 1
         now = time.monotonic()
         if key != self.motion_key or now - self.last_motion > 0.095:
-            if self.skimming:
-                self.finish_motion()
+            # Reversing is still motion. Let the first reverse frame through
+            # immediately, without triggering a full-resolution upload.
+            self.next_preview = 0.0
             self.ticks = 0
         self.motion_key = key
         self.last_motion = now
         self.ticks += 1
-        if self.ticks < 4:
+        if self.ticks < 4 and not self.skimming:
             return 1
         self.skimming = True
         if self.settle:
@@ -693,6 +694,21 @@ class Reader(UIControl):
             while self.top + 1 < len(self.r.doc) and offset >= stride(self.top):
                 offset -= stride(self.top)
                 self.top += 1
+            # Clamp each input, not just the next paint. Several wheel events
+            # may arrive together before prompt_toolkit redraws the viewport.
+            if amount > 0:
+                remaining = stride(self.top) - 1 - offset
+                i = self.top
+                while remaining < self.h and i + 1 < len(self.r.doc):
+                    i += 1
+                    remaining += stride(i)
+                if remaining < self.h:
+                    offset -= self.h - remaining
+                    while offset < 0 and self.top > original:
+                        self.top -= 1
+                        offset += stride(self.top)
+                    if self.top == original:
+                        offset = max(offset, self.scroll)
             self.scroll = max(0, offset)
             if self.top != original and self.top != self.p:
                 self.clear()
