@@ -67,13 +67,16 @@ class Reader(UIControl):
     def __init__(self, review, graphics):
         self.r = review
         self.graphics = graphics
-        self.p = review.data["page"]
+        self.p = self.top = review.data["page"]
+        self.layout_mode = review.data.get("layout", "continuous")
+        self.visible_slots = set()
+        self.views = {}
         self.scroll = self.pan = 0
         self.zoom_index = self.levels.index(1)
         self.span = self.point = self.active = self.mode = self.confirm = None
         self.show_side = True
         self.drag = self.follow = self.help = False
-        self.status = "Drag to select  ·  c コメント  ·  ? 操作ガイド"
+        self.status = "1 単ページ   2 見開き   3 連続表示   ? 操作ガイド"
         self.query = ""
         self.last_frame = self.frame = None
         self.serial = 0
@@ -128,11 +131,13 @@ class Reader(UIControl):
     def words(self):
         return self.r.page_words(self.p)
 
-    def current(self):
+    def current(self, page=None):
+        if page is None:
+            page = self.p
         return [
             n
             for n in self.r.notes
-            if not (n["stale"] or n["done"]) and n["page"] == self.p
+            if not (n["stale"] or n["done"]) and n["page"] == page
         ]
 
     def create_content(self, width, height):
@@ -152,9 +157,18 @@ class Reader(UIControl):
         except OSError:
             self.status = "Waiting for PDF…"
         side = min(38, width // 3) if self.show_side and width >= 78 else 0
+        self.paper_cols = width - side
+        if self.graphics and side and self.zoom < 1:
+            spare = round(self.paper_cols * (1 - self.zoom))
+            side += min(spare // 2, max(0, min(66, width * 2 // 5) - side))
         self.w = width - side
         self.h = height - 3
-        label = f" {self.p + 1}/{len(self.r.doc)}  {'PDF ' + str(int(self.zoom * 100)) + '%' if self.graphics else 'TEXT'}  {len(self.r.notes)} notes  "
+        layout_name = (
+            {"single": "1", "spread": "2", "continuous": "↕"}[self.layout_mode]
+            if self.graphics
+            else ""
+        )
+        label = f" {layout_name} {self.p + 1}/{len(self.r.doc)}  {'PDF ' + str(int(self.zoom * 100)) + '%' if self.graphics else 'TEXT'}  {len(self.r.notes)} notes  "
         lines = [
             [
                 (ACCENT, " ◆ Marginalia "),
@@ -166,7 +180,7 @@ class Reader(UIControl):
         if self.help:
             for i, s in enumerate(
                 [
-                    "  MARGINALIA   /   操作ガイド",
+                    "  1 単ページ   2 見開き   3 連続表示",
                     "  Drag 選択   h マーカー   c コメント   t テキスト枠",
                     "  j/k スクロール   ←/→ 前後ページ   g ページ指定",
                     "  / 検索   n 次の一致   v 表示切替   +/- 拡大縮小",
@@ -182,48 +196,17 @@ class Reader(UIControl):
                 body[i] = [(ACCENT if i == 0 else BG, fit(s, width))]
             side = 0
         elif self.graphics:
-
-            def viewport():
-                view = Viewport(
-                    self.r.doc[self.p],
-                    self.w,
-                    self.h,
-                    self.zoom,
-                    self.scroll,
-                    self.pan,
-                    cell_size(),
-                )
-                if not self.streaming:
-                    # One bounded raster across zoom levels. Only the crop changes.
-                    rect = view.page.rect
-                    view.factor = min(
-                        4,
-                        max(1200, self.w * 14) / rect.width,
-                        (5600000 / rect.get_area()) ** 0.5,
-                    )
-                return view
-
-            self.view = viewport()
-            if self.follow:
-                point = self.point or (
-                    self.words[self.span[0]][:2] if self.span else None
-                )
-                if point:
-                    x, y = self.view.screen(point)
-                    self.scroll, self.pan = y - self.h // 3, x - self.w // 3
-                    self.view = viewport()
-            self.scroll, self.pan = self.view.scroll, self.view.pan
-            self.limit = self.view.total - self.view.height
+            self.arrange()
             self.frame = (
                 self.serial,
                 self.p,
-                self.w,
-                self.h,
+                self.layout_mode,
                 self.zoom,
-                self.scroll,
-                self.pan,
-                self.view.factor,
-                self.view.sy,
+                self.streaming,
+                tuple(
+                    (i, v.x, v.y, v.width, v.height, v.scroll, v.pan, v.factor, v.sy)
+                    for i, v in self.views.items()
+                ),
                 self.span,
                 tuple(self.point or []),
             )
@@ -325,47 +308,133 @@ class Reader(UIControl):
     def zoom(self):
         return self.levels[self.zoom_index]
 
+    def arrange(self):
+        spread = self.layout_mode == "spread"
+        continuous = self.layout_mode == "continuous"
+        cols = (self.paper_cols - 2) // 2 if spread else self.paper_cols
+        cell = cell_size()
+
+        def make(i, scroll):
+            v = Viewport(self.r.doc[i], cols, self.h, self.zoom, scroll, self.pan, cell)
+            if not self.streaming:
+                rect = v.page.rect
+                v.factor = min(
+                    4,
+                    max(1200, cols * 14) / rect.width,
+                    (5600000 / rect.get_area()) ** 0.5,
+                )
+            return v
+
+        if self.follow:
+            self.top = self.p
+            point = self.point or (self.words[self.span[0]][:2] if self.span else None)
+            if point:
+                x, y = make(self.p, 0).screen(point)
+                self.scroll, self.pan = max(0, y - self.h // 3), max(0, x - cols // 3)
+        start = self.top if continuous else self.p // 2 * 2 if spread else self.p
+        self.views = {}
+        bottom = 0
+        for i in range(start, len(self.r.doc)):
+            v = make(i, self.scroll if i == start or spread else 0)
+            if continuous:
+                v.y = bottom
+                if i == start:
+                    self.limit = (
+                        v.total if i + 1 < len(self.r.doc) else v.total - v.height
+                    )
+                    self.scroll = v.scroll = min(self.scroll, self.limit)
+                v.height = min(self.h - bottom, v.total - v.scroll)
+                bottom += v.height + 1
+            count = min(2, len(self.r.doc) - start) if spread else 1
+            gap = 2
+            v.x = (self.w - count * v.width - (count - 1) * gap) // 2
+            if spread:
+                v.x += (i - start) * (v.width + gap)
+            if v.height:
+                self.views[i] = v
+            if continuous and bottom < self.h:
+                continue
+            if spread and i == start:
+                continue
+            break
+        if (
+            continuous
+            and bottom <= self.h
+            and self.scroll
+            and start + 1 < len(self.r.doc)
+        ):
+            # Keep the tail of the document against the viewport bottom.
+            adjust = min(self.scroll, self.h - bottom + 1)
+            self.scroll -= adjust
+            for sub in self.views.values():
+                sub.y += adjust
+            first = make(start, self.scroll)
+            first.scroll = self.scroll
+            first.height = first.total - self.scroll
+            first.x = (self.w - first.width) // 2
+            self.views[start] = first
+        if self.p not in self.views:
+            self.clear()
+            self.p = self.r.data["page"] = next(iter(self.views))
+        self.view = self.views[self.p]
+        self.pan = self.view.pan
+        if not continuous:
+            self.limit = max(v.total - v.height for v in self.views.values())
+            self.scroll = min(self.scroll, self.limit)
+
     def page_command(self, frame):
-        v = self.view
-        notes = self.current()
-        # Bound terminal memory even for posters, high zoom and Retina displays.
-        full = not self.streaming and v.page.rect.get_area() * v.factor**2 <= 6_000_000
-        key = (
-            self.r.digest,
-            self.p,
-            v.factor,
-            repr(notes),
-            None if full else frame[1:-2],
-        )
-        crop = v.crop() if full else ""
-        old = self.base_slot
-        cleanup = ""
-        if full and key in self.resident:
-            slot = self.resident[key]
-            self.resident.move_to_end(key)
-            command = place(slot, v.width, v.height, crop)
-        else:
-            png = self.cache.pop(key, None)
-            if png is None:
-                png = v.render(notes, [], full=full)
-            self.cache[key] = png
-            while (
-                len(self.cache) > 12
-                or sum(map(len, self.cache.values())) > 32 * 1024**2
-            ):
-                self.cache.popitem(last=False)
-            if full:
-                if len(self.resident) == 3:
-                    _, slot = self.resident.popitem(last=False)
-                else:
-                    slot = next(i for i in (0, 1, 4) if i not in self.resident.values())
-                self.resident[key] = slot
+        # Reserve every visible page before evicting old terminal images.
+        commands = []
+        active = set()
+        used = set(self.resident.values()) | self.visible_slots | {2, 3}
+        for i, v in self.views.items():
+            notes = self.current(i)
+            full = (
+                not self.streaming and v.page.rect.get_area() * v.factor**2 <= 6_000_000
+            )
+            key = (
+                self.r.digest,
+                i,
+                v.factor,
+                repr(notes),
+                None if full else (v.width, v.height, v.scroll, v.pan, v.sy),
+            )
+            crop = v.crop() if full else ""
+            if full and key in self.resident:
+                slot = self.resident[key]
+                self.resident.move_to_end(key)
+                commands.append(place(slot, v.width, v.height, crop, v.x, v.y))
             else:
-                slot = 6 if old == 5 else 5
-            command = kitty(png, v.width, v.height, slot=slot, crop=crop)
-        if self.last_frame and old != slot:
-            cleanup = hide(old) if old in self.resident.values() else delete(old)
-        return command, slot, cleanup
+                png = self.cache.pop(key, None)
+                if png is None:
+                    png = v.render(notes, [], full=full)
+                self.cache[key] = png
+                while (
+                    len(self.cache) > 12
+                    or sum(map(len, self.cache.values())) > 32 * 1024**2
+                ):
+                    self.cache.popitem(last=False)
+                slot = next(n for n in range(1024) if n not in used)
+                used.add(slot)
+                if full:
+                    self.resident[key] = slot
+                commands.append(
+                    kitty(png, v.width, v.height, v.x, v.y, slot=slot, crop=crop)
+                )
+            active.add(slot)
+            if i == self.p:
+                base = slot
+        retired = self.visible_slots - active
+        discarded = set()
+        while len(self.resident) > max(3, len(active)):
+            _, slot = self.resident.popitem(last=False)
+            discarded.add(slot)
+        cleanup = "".join(
+            hide(s) if s in self.resident.values() else delete(s)
+            for s in retired | discarded
+        )
+        self.visible_slots = active
+        return "".join(commands), base, cleanup
 
     def paint(self, app):
         frame = None if app.is_done else self.frame
@@ -393,7 +462,12 @@ class Reader(UIControl):
                     next_overlay = 3 if self.overlay_slot == 2 else 2
                     layer = self.view.render(notes, selected, overlay=True)
                     command += kitty(
-                        layer, self.view.width, self.view.height, slot=next_overlay
+                        layer,
+                        self.view.width,
+                        self.view.height,
+                        self.view.x,
+                        self.view.y,
+                        slot=next_overlay,
                     )
                 self.base_slot = next_base
             except (
@@ -409,9 +483,11 @@ class Reader(UIControl):
                 frame = None
         if not frame:
             command = "".join(
-                delete(slot) for slot in set(self.resident.values()) | {self.base_slot}
+                delete(slot)
+                for slot in set(self.resident.values()) | self.visible_slots
             )
             self.resident.clear()
+            self.visible_slots.clear()
             next_overlay = None
         command += retire
         self.overlay_slot = next_overlay
@@ -450,7 +526,24 @@ class Reader(UIControl):
         elif x >= self.w:
             if action == Mouse.MOUSE_DOWN and y in self.targets:
                 self.jump(self.targets[y])
-        elif 0 <= y < self.h and (not self.graphics or x < self.view.width):
+        elif 0 <= y < self.h:
+            if self.graphics:
+                item = next(
+                    (
+                        (i, v)
+                        for i, v in self.views.items()
+                        if v.x <= x < v.x + v.width and v.y <= y < v.y + v.height
+                    ),
+                    None,
+                )
+                if item is None or (action != Mouse.MOUSE_DOWN and item[0] != self.p):
+                    if action == Mouse.MOUSE_UP:
+                        self.drag = False
+                    return
+                self.p, self.view = item
+                self.r.data["page"] = self.p
+                x -= self.view.x
+                y -= self.view.y
             if action == Mouse.MOUSE_DOWN:
                 self.clear()
                 i = self.hit(x, y)
@@ -476,17 +569,63 @@ class Reader(UIControl):
 
     def page(self, p):
         self.clear()
-        self.p = self.r.data["page"] = max(0, min(p, len(self.r.doc) - 1))
+        self.top = self.p = self.r.data["page"] = max(0, min(p, len(self.r.doc) - 1))
         self.scroll = self.pan = 0
         self.status = f"Page {self.p + 1}  ·  ? Help"
 
+    def turn(self, delta):
+        spread = self.graphics and self.layout_mode == "spread"
+        target = (self.p // 2 + delta) * 2 if spread else self.p + delta
+        if 0 <= target < len(self.r.doc):
+            self.page(target)
+            return True
+        return False
+
     def move(self, amount):
+        if self.graphics and self.layout_mode == "continuous" and self.views:
+            if amount > 0 and self.top in self.views:
+                tail = self.views.get(len(self.r.doc) - 1)
+                if tail and tail.scroll + tail.height >= tail.total:
+                    return
+            offset = self.scroll + amount
+            while offset < 0 and self.top:
+                self.top -= 1
+                offset += (
+                    Viewport(
+                        self.r.doc[self.top],
+                        self.paper_cols,
+                        self.h,
+                        self.zoom,
+                        0,
+                        self.pan,
+                        cell_size(),
+                    ).total
+                    + 1
+                )
+            while self.top + 1 < len(self.r.doc):
+                total = Viewport(
+                    self.r.doc[self.top],
+                    self.paper_cols,
+                    self.h,
+                    self.zoom,
+                    0,
+                    self.pan,
+                    cell_size(),
+                ).total
+                if offset <= total:
+                    break
+                self.top += 1
+                offset -= total + 1
+            self.scroll = max(0, offset)
+            if self.top != min(self.views) and self.top != self.p:
+                self.clear()
+                self.p = self.r.data["page"] = self.top
+            return
         if amount > 0 and self.scroll >= getattr(self, "limit", 0):
-            if self.p + 1 < len(self.r.doc):
-                self.page(self.p + 1)
-        elif amount < 0 and self.scroll == 0 and self.p:
-            self.page(self.p - 1)
-            self.scroll = 10**8
+            self.turn(1)
+        elif amount < 0 and self.scroll == 0:
+            if self.turn(-1):
+                self.scroll = 10**8
         else:
             self.scroll = max(0, min(self.scroll + amount, getattr(self, "limit", 0)))
 
@@ -503,6 +642,10 @@ class Reader(UIControl):
         self.follow = True
 
     def ask(self, mode, value=""):
+        if self.graphics and self.layout_mode == "continuous" and self.p != self.top:
+            self.top = self.p
+            self.scroll = 0
+            self.follow = True
         self.mode = mode
         self.editor.text = value
         self.editor.buffer.cursor_position = len(value)
@@ -609,12 +752,26 @@ class Reader(UIControl):
             self.status = "? Help"
         elif key == "?":
             self.help = True
+        elif key in ("1", "2", "3"):
+            self.layout_mode = self.r.data["layout"] = {
+                "1": "single",
+                "2": "spread",
+                "3": "continuous",
+            }[key]
+            self.top = self.p
+            self.scroll = self.pan = 0
+            self.follow = True
+            self.status = (
+                "1 単ページ   2 見開き   3 連続表示"
+                if self.graphics
+                else "v で紙面表示"
+            )
         elif key == "b":
             self.show_side = not self.show_side
         elif key in ("right", "pagedown", " "):
-            self.page(self.p + 1)
+            self.turn(1)
         elif key in ("left", "pageup"):
-            self.page(self.p - 1)
+            self.turn(-1)
         elif key in ("j", "down", "k", "up"):
             self.move(2 if key in ("j", "down") else -2)
         elif key in ("H", "L"):
@@ -635,17 +792,20 @@ class Reader(UIControl):
                     ),
                 )
             )
+            cols = (
+                (self.paper_cols - 2) // 2
+                if self.layout_mode == "spread"
+                else self.paper_cols
+            )
             ratio = self.zoom / old
             self.pan = max(
                 0,
                 round(
-                    (self.pan + self.w * min(old, 1) / 2) * ratio
-                    - self.w * min(self.zoom, 1) / 2
+                    (self.pan + cols * min(old, 1) / 2) * ratio
+                    - cols * min(self.zoom, 1) / 2
                 ),
             )
-            self.scroll = max(
-                0, round((self.scroll + self.view.height / 2) * ratio - self.h / 2)
-            )
+            self.scroll = max(0, round((self.scroll + self.h / 2) * ratio - self.h / 2))
             self.status = "＋ / − ズーム   0 幅に合わせる   H/L 左右移動"
         elif key in ("J", "K"):
             self.move(max(1, self.h // 2) * (1 if key == "J" else -1))
@@ -654,6 +814,7 @@ class Reader(UIControl):
             self.status = "互換表示" if self.streaming else "高速表示"
             self.serial += 1
         elif key == "v":
+            self.top = self.p
             self.graphics = not self.graphics
             self.scroll = 0
             self.follow = True
@@ -740,7 +901,7 @@ class Reader(UIControl):
             def act(event):
                 safe(lambda: self.command(key))
 
-        for key in list("0JKRq?b jkhctgsrenv/+-=[]aixdmHL") + [
+        for key in list("1230JKRq?b jkhctgsrenv/+-=[]aixdmHL") + [
             "right",
             "left",
             "up",

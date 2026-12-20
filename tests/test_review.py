@@ -183,3 +183,81 @@ def test_fast_zoom(tmp_path, monkeypatch, ssh):
     reader.command("-")
     reader.create_content(120, 24)
     assert reader.view.width < reader.w and reader.pan == 0
+
+
+@pytest.mark.parametrize("mode", ["2", "3"])
+def test_multi_page(tmp_path, monkeypatch, mode):
+    from types import SimpleNamespace
+
+    from marginalia import ui
+
+    monkeypatch.setattr(ui, "cell_size", lambda: (10, 20))
+    r = Review(paper(tmp_path / "pages.pdf", ("One", "Two", "Three")))
+    reader = ui.Reader(r, True)
+    reader.app = SimpleNamespace(invalidate=lambda: None)
+    reader.command(mode)
+
+    def draw():
+        reader.create_content(130, 30)
+
+    draw()
+    if mode == "3":
+        reader.scroll = reader.view.total - 8
+        draw()
+    left, right = reader.views.values()
+    assert right.x == left.width + 2 if mode == "2" else right.y == 9
+    cmd = reader.page_command(reader.frame)[0]
+    assert cmd.count("a=T") == 2
+    assert f"[{right.y + 2};{right.x + 1}H" in cmd
+    reader.mouse_handler(
+        SimpleNamespace(
+            position=SimpleNamespace(x=right.x + 3, y=right.y + 4),
+            event_type=ui.Mouse.MOUSE_DOWN,
+        )
+    )
+    assert reader.p == 1
+    assert reader.point == pytest.approx(right.point(3, 3))
+    reader.ask("comment")
+    reader.create_content(130, 26)
+    reader.add("comment", "二枚目")
+    assert r.notes[0]["page"] == 1
+    reader.close_editor()
+    reader.command("1")
+    draw()
+    assert list(reader.views) == [1]
+    reader.command("2")
+    reader.command("right")
+    draw()
+    assert list(reader.views) == [2]
+    reader.command("left")
+    reader.command("-")
+    draw()
+    a, b = reader.views.values()
+    assert reader.w < 92 and a.x > 0
+    assert b.x == a.x + a.width + 2
+    assert abs(a.x - (reader.w - b.x - b.width)) <= 1
+    reader.save()
+    r.lock.close()
+    assert ui.Reader(Review(r.path), True).layout_mode == "spread"
+
+
+def test_continuous_boundary(tmp_path, monkeypatch):
+    from marginalia import ui
+
+    monkeypatch.setattr(ui, "cell_size", lambda: (10, 20))
+    reader = ui.Reader(Review(paper(tmp_path / "scroll.pdf")), True)
+
+    def draw():
+        reader.create_content(110, 26)
+
+    draw()
+    reader.scroll = reader.view.total - 2
+    draw()
+    for y in [3, 2, 1, 0]:
+        assert reader.views[1].y == y
+        reader.move(1)
+        draw()
+    assert reader.p == 1 and reader.view.scroll == 1
+    reader.move(-4)
+    draw()
+    assert reader.p == 0 and reader.views[1].y == 3

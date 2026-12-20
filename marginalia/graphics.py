@@ -63,10 +63,10 @@ def _pane_origin(pane, tick):
         return 0, 0
 
 
-IMAGE_ID = 73451 + 8 * os.getpid() if os.getenv("TMUX") else 73451
+IMAGE_ID = 73451 + 1024 * os.getpid() if os.getenv("TMUX") else 73451
 
 
-def kitty(png, cols, rows, x=0, *, slot=0, crop=""):
+def kitty(png, cols, rows, x=0, y=0, *, slot=0, crop=""):
     data = base64.b64encode(png).decode()
     left, top = pane_origin()
     packets = []
@@ -77,16 +77,16 @@ def kitty(png, cols, rows, x=0, *, slot=0, crop=""):
         )
         # tmux may move the cursor between packets. Position on placement.
         if i + 4096 >= len(data):
-            chunk = f"\0337\033[{top + 2};{left + x + 1}H" + chunk + "\0338"
+            chunk = f"\0337\033[{top + 2 + y};{left + x + 1}H" + chunk + "\0338"
         packets.append(passthrough(chunk))
         params = ""
     return "".join(packets)
 
 
-def place(slot, cols, rows, crop):
+def place(slot, cols, rows, crop, x=0, y=0):
     left, top = pane_origin()
     return passthrough(
-        f"\0337\033[{top + 2};{left + 1}H\033_Ga=p,i={IMAGE_ID + slot},q=2,z=1,C=1,c={cols},r={rows},{crop.rstrip(',')};\033\\\0338"
+        f"\0337\033[{top + 2 + y};{left + x + 1}H\033_Ga=p,i={IMAGE_ID + slot},q=2,z=1,C=1,c={cols},r={rows},{crop.rstrip(',')};\033\\\0338"
     )
 
 
@@ -102,6 +102,7 @@ def delete(slot):
 class Viewport:
     def __init__(self, page, cols, rows, zoom, scroll, pan, cell):
         cw, ch = cell
+        self.x = self.y = 0
         self.page = page
         self.scale = cols * zoom / page.rect.width
         self.sy = self.scale * cw / ch
