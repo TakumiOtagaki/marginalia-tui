@@ -122,7 +122,7 @@ def test_click_and_page_swap(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     from marginalia import ui
-    from marginalia.graphics import delete
+    from marginalia.graphics import delete, hide
 
     monkeypatch.delenv("TMUX", raising=False)
     monkeypatch.setattr(ui, "cell_size", lambda: (10, 20))
@@ -149,7 +149,10 @@ def test_click_and_page_swap(tmp_path, monkeypatch):
     assert drag.index("a=T") < drag.index("a=d")
     reader.page(1)
     switch = paint()
-    assert switch.index("a=T") < switch.index(delete(base))
+    assert switch.index("a=T") < switch.index(hide(base))
     reader.page(0)
     monkeypatch.setattr(Viewport, "render", lambda *a: pytest.fail("page not cached"))
-    assert paint() == first + delete(1 - base)
+    assert "a=p," in paint()
+    reader.scroll = 2
+    update = paint()
+    assert "a=p," in update and "a=T," not in update and len(update) < 160

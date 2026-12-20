@@ -56,16 +56,14 @@ def pane_origin():
         return 0, 0
 
 
-IMAGE_ID = 73451 + 4 * os.getpid() if os.getenv("TMUX") else 73451
+IMAGE_ID = 73451 + 8 * os.getpid() if os.getenv("TMUX") else 73451
 
 
-def kitty(png, cols, rows, x=0, *, slot=0):
+def kitty(png, cols, rows, x=0, *, slot=0, crop=""):
     data = base64.b64encode(png).decode()
     left, top = pane_origin()
     packets = []
-    params = (
-        f"a=T,f=100,i={IMAGE_ID + slot},z={1 + slot // 2},q=2,C=1,c={cols},r={rows},"
-    )
+    params = f"a=T,f=100,i={IMAGE_ID + slot},z={2 if slot in (2, 3) else 1},q=2,C=1,c={cols},r={rows},{crop}"
     for i in range(0, len(data), 4096):
         chunk = (
             f"\033_G{params}m={int(i + 4096 < len(data))};{data[i : i + 4096]}\033\\"
@@ -76,6 +74,18 @@ def kitty(png, cols, rows, x=0, *, slot=0):
         packets.append(passthrough(chunk))
         params = ""
     return "".join(packets)
+
+
+def place(slot, cols, rows, crop):
+    left, top = pane_origin()
+    return passthrough(
+        f"\0337\033[{top + 2};{left + 1}H\033_Ga=p,i={IMAGE_ID + slot},q=2,z=1,C=1,c={cols},r={rows},{crop.rstrip(',')};\033\\\0338"
+    )
+
+
+def hide(slot):
+    # Lowercase i removes placements but retains the pixels for reuse.
+    return passthrough(f"\033_Ga=d,d=i,i={IMAGE_ID + slot},q=2\033\\")
 
 
 def delete(slot):
@@ -107,7 +117,17 @@ class Viewport:
         pt = pdf.Point(point) * self.page.rotation_matrix
         return int(pt.x * self.scale), int(pt.y * self.sy)
 
-    def render(self, notes, selected, *, overlay=False):
+    def crop(self):
+        unit = self.factor / self.scale
+        vertical = self.factor / self.sy
+        x, y = round(self.pan * unit), round(self.scroll * vertical)
+        w = min(int(self.page.rect.width * self.factor) - x, round(self.width * unit))
+        h = min(
+            int(self.page.rect.height * self.factor) - y, round(self.height * vertical)
+        )
+        return f"p=1,x={x},y={y},w={max(1, w)},h={max(1, h)},"
+
+    def render(self, notes, selected, *, overlay=False, full=False):
         # Draw only in a temporary single-page document. Never mutate the source.
         with pdf.open() as work:
             if overlay:
@@ -146,5 +166,7 @@ class Viewport:
             )
             scale = min(self.factor, self.scale * 5) if overlay else self.factor
             return page.get_pixmap(
-                matrix=pdf.Matrix(scale, scale), clip=clip, alpha=overlay
+                matrix=pdf.Matrix(scale, scale),
+                clip=None if full else clip,
+                alpha=overlay,
             ).tobytes("png")

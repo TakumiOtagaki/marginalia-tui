@@ -65,6 +65,9 @@ def test_actual_tmux(tmp_path):
                 break
         assert len(parts) > 1
         assert pdf.Pixmap(base64.b64decode(b"".join(parts))).width > 100
+        child.send("j")
+        child.expect_exact(b"\x1b_Ga=p,")
+        assert b"\x1b_Ga=T" not in child.before
         child.send("v")
         child.expect_exact(b"\x1b_Ga=d,d=I")
         child.send("q")

@@ -1,3 +1,4 @@
+import os
 import re
 import time
 from collections import OrderedDict
@@ -12,7 +13,7 @@ from prompt_toolkit.mouse_events import MouseEventType as Mouse
 from prompt_toolkit.widgets import TextArea
 from wcwidth import wcwidth
 
-from .graphics import Viewport, cell_size, delete, kitty
+from .graphics import Viewport, cell_size, delete, hide, kitty, place
 from .review import selection
 
 BG = "bg:#101922 #dbe5ea"
@@ -78,6 +79,8 @@ class Reader(UIControl):
         self.base_slot = 0
         self.overlay_slot = None
         self.cache = OrderedDict()
+        self.resident = OrderedDict()
+        self.streaming = os.getenv("MARGINALIA_STREAM") == "1"
         self.dirty = False
         self.editor = TextArea(multiline=True, height=3, style="bg:#223949 #ffffff")
         self.kb = KeyBindings()
@@ -111,7 +114,7 @@ class Reader(UIControl):
             mouse_support=True,
             after_render=self.paint,
             refresh_interval=1,
-            min_redraw_interval=0.035,
+            min_redraw_interval=1 / 60,
         )
         self.app.ttimeoutlen = 0.05
         self.app.timeoutlen = 0.25
@@ -310,6 +313,48 @@ class Reader(UIControl):
     def zoom(self):
         return (1, 1.25, 1.5, 2, 2.5, 3)[self.zoom_index]
 
+    def page_command(self, frame):
+        v = self.view
+        notes = self.current()
+        # Bound terminal memory even for posters, high zoom and Retina displays.
+        full = not self.streaming and v.page.rect.get_area() * v.factor**2 <= 6_000_000
+        key = (
+            self.r.digest,
+            self.p,
+            v.factor,
+            repr(notes),
+            None if full else frame[1:-2],
+        )
+        crop = v.crop() if full else ""
+        old = self.base_slot
+        cleanup = ""
+        if full and key in self.resident:
+            slot = self.resident[key]
+            self.resident.move_to_end(key)
+            command = place(slot, self.w, v.height, crop)
+        else:
+            png = self.cache.pop(key, None)
+            if png is None:
+                png = v.render(notes, [], full=full)
+            self.cache[key] = png
+            while (
+                len(self.cache) > 12
+                or sum(map(len, self.cache.values())) > 32 * 1024**2
+            ):
+                self.cache.popitem(last=False)
+            if full:
+                if len(self.resident) == 3:
+                    _, slot = self.resident.popitem(last=False)
+                else:
+                    slot = next(i for i in (0, 1, 4) if i not in self.resident.values())
+                self.resident[key] = slot
+            else:
+                slot = 6 if old == 5 else 5
+            command = kitty(png, self.w, v.height, slot=slot, crop=crop)
+        if self.last_frame and old != slot:
+            cleanup = hide(old) if old in self.resident.values() else delete(old)
+        return command, slot, cleanup
+
     def paint(self, app):
         frame = None if app.is_done else self.frame
         if frame == self.last_frame:
@@ -322,20 +367,8 @@ class Reader(UIControl):
             try:
                 # Retain the visible image until its replacement is fully sent.
                 if not self.last_frame or frame[:-2] != self.last_frame[:-2]:
-                    next_base = 1 - self.base_slot
-                    key = (self.r.digest, frame[1:-2], repr(self.current()))
-                    png = self.cache.pop(key, None)
-                    if png is None:
-                        png = self.view.render(self.current(), [])
-                    self.cache[key] = png
-                    while (
-                        len(self.cache) > 12
-                        or sum(map(len, self.cache.values())) > 32 * 1024**2
-                    ):
-                        self.cache.popitem(last=False)
-                    command = kitty(png, self.w, self.view.height, slot=next_base)
-                    if self.last_frame:
-                        retire += delete(self.base_slot)
+                    command, next_base, cleanup = self.page_command(frame)
+                    retire += cleanup
                 if self.span or self.point:
                     selected = (
                         selection(self.words, *self.span)["rects"] if self.span else []
@@ -361,7 +394,10 @@ class Reader(UIControl):
                 app.invalidate()
                 frame = None
         if not frame:
-            command = delete(self.base_slot)
+            command = "".join(
+                delete(slot) for slot in set(self.resident.values()) | {self.base_slot}
+            )
+            self.resident.clear()
             next_overlay = None
         command += retire
         self.overlay_slot = next_overlay
@@ -369,7 +405,8 @@ class Reader(UIControl):
         # Flush complete DCS packets separately so the outer client can drain.
         if command.startswith("\033Ptmux;"):
             for packet in command.split("\033Ptmux;")[1:]:
-                time.sleep(0.003)
+                if len(packet) > 1024:
+                    time.sleep(0.003)
                 app.output.write_raw("\033Ptmux;" + packet)
                 app.output.flush()
         else:
@@ -395,7 +432,7 @@ class Reader(UIControl):
         x, y = event.position.x, event.position.y - 1
         action = event.event_type
         if action in (Mouse.SCROLL_DOWN, Mouse.SCROLL_UP):
-            self.move(3 if action == Mouse.SCROLL_DOWN else -3)
+            self.move(1 if action == Mouse.SCROLL_DOWN else -1)
         elif x >= self.w:
             if action == Mouse.MOUSE_DOWN and y in self.targets:
                 self.jump(self.targets[y])
@@ -575,6 +612,8 @@ class Reader(UIControl):
             )
             self.scroll = int(self.scroll * self.zoom / old)
         elif key == "R":
+            self.streaming = not self.streaming
+            self.status = "互換表示" if self.streaming else "高速表示"
             self.serial += 1
         elif key == "v":
             self.graphics = not self.graphics

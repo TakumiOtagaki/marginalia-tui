@@ -80,3 +80,7 @@ uv run ruff check marginalia tests
 接続先で Ghostty の terminfo がない場合は `TERM=xterm-256color tmux attach` で接続します。tmux 3.2a は設定変更不要です。3.3 以降では信頼できるセッションで `tmux set -w allow-passthrough on` を実行します。
 
 tmux 内では自動判定は TEXT です。画像表示は `marginalia --view kitty paper.pdf` で起動します。端末に直接画像を送るため、再接続やペイン切替で消えた場合は大文字の `R` で再描画してください。ずれる場合は Ctrl-b → z でペインを最大化して R を押してください。多重 tmux は対象外です。通信が遅い場合は v で本文表示に切り替えられます。
+
+## スクロールの高速表示
+
+紙面表示では最大3ページ分の画像を端末に保持し、スクロール時は表示位置のみを更新します。初回はページ全体を転送します。600万画素を超えるページは表示領域だけを描画します。画像が動かない、位置がずれるなどの場合は大文字の R で互換表示と高速表示を切り替えて再描画できます。最初から互換表示を使う場合は `MARGINALIA_STREAM=1 marginalia --view kitty paper.pdf` を実行してください。
