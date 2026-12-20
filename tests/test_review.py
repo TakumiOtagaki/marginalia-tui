@@ -158,10 +158,14 @@ def test_click_and_page_swap(tmp_path, monkeypatch):
     assert "a=p," in update and "a=T," not in update and len(update) < 160
 
 
-def test_fast_zoom(tmp_path, monkeypatch):
+@pytest.mark.parametrize("ssh", [False, True])
+def test_fast_zoom(tmp_path, monkeypatch, ssh):
     from marginalia import ui
 
-    monkeypatch.setenv("SSH_CONNECTION", "example")
+    monkeypatch.delenv("SSH_CLIENT", raising=False)
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+    if ssh:
+        monkeypatch.setenv("SSH_CONNECTION", "example")
     monkeypatch.setattr(ui, "cell_size", lambda: (10, 20))
     reader = ui.Reader(Review(paper(tmp_path / "zoom.pdf")), True)
     reader.scroll = 8
