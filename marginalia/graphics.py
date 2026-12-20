@@ -6,6 +6,8 @@ import os
 import struct
 import subprocess
 import termios
+import time
+from functools import lru_cache
 
 import pymupdf as pdf
 
@@ -35,6 +37,11 @@ def passthrough(command):
 def pane_origin():
     if not os.getenv("TMUX"):
         return 0, 0
+    return _pane_origin(os.getenv("TMUX_PANE"), int(time.monotonic() * 2))
+
+
+@lru_cache(maxsize=1)
+def _pane_origin(pane, tick):
     try:
         output = subprocess.check_output(
             [
@@ -98,11 +105,11 @@ class Viewport:
         self.page = page
         self.scale = cols * zoom / page.rect.width
         self.sy = self.scale * cw / ch
-        self.width = cols
+        self.width = min(cols, max(1, round(cols * zoom)))
         self.total = int(page.rect.height * self.sy + 0.999)
         self.height = min(rows, self.total)
         self.scroll = min(max(scroll, 0), self.total - self.height)
-        self.pan = min(max(pan, 0), int(cols * (zoom - 1)))
+        self.pan = min(max(pan, 0), max(0, int(cols * (zoom - 1))))
         self.factor = min(4, self.scale * max(cw, 14))
 
     def point(self, x, y):

@@ -68,7 +68,9 @@ class Reader(UIControl):
         self.r = review
         self.graphics = graphics
         self.p = review.data["page"]
-        self.scroll = self.pan = self.zoom_index = 0
+        self.scroll = self.pan = 0
+        self.zoom_index = self.levels.index(1)
+        self.fast = bool(os.getenv("SSH_CONNECTION") or os.getenv("SSH_CLIENT"))
         self.span = self.point = self.active = self.mode = self.confirm = None
         self.show_side = True
         self.drag = self.follow = self.help = False
@@ -172,7 +174,7 @@ class Reader(UIControl):
                     "  [ ] 注釈移動   i 編集   d 削除   x 解決 / 再開",
                     "  b 一覧切替   Esc 選択解除   r PDF再読込",
                     "  e 注釈PDF出力   s 保存   q 終了   ? 閉じる",
-                    "  PDF: クリック配置  H/L 左右スクロール",
+                    "  0 幅合わせ  f 高速ズーム  H/L 左右  J/K 半画面",
                     "  TEXT: 単語クリック → c   a 行番号で選択",
                     "  CHECK: 再選択して m で引用を付け直す",
                     "  Enter 確定  Ctrl-J 改行  Esc 取消",
@@ -183,7 +185,7 @@ class Reader(UIControl):
         elif self.graphics:
 
             def viewport():
-                return Viewport(
+                view = Viewport(
                     self.r.doc[self.p],
                     self.w,
                     self.h,
@@ -192,6 +194,15 @@ class Reader(UIControl):
                     self.pan,
                     cell_size(),
                 )
+                if self.fast and not self.streaming:
+                    # One bounded raster across zoom levels. Only the crop changes.
+                    rect = view.page.rect
+                    view.factor = min(
+                        4,
+                        max(1200, self.w * 14) / rect.width,
+                        (5600000 / rect.get_area()) ** 0.5,
+                    )
+                return view
 
             self.view = viewport()
             if self.follow:
@@ -309,9 +320,11 @@ class Reader(UIControl):
             right.append((SIDE, ""))
         return right
 
+    levels = (0.5, 0.625, 0.75, 0.875, 1, 1.125, 1.25, 1.5, 1.75, 2, 2.5, 3, 4)
+
     @property
     def zoom(self):
-        return (1, 1.25, 1.5, 2, 2.5, 3)[self.zoom_index]
+        return self.levels[self.zoom_index]
 
     def page_command(self, frame):
         v = self.view
@@ -331,7 +344,7 @@ class Reader(UIControl):
         if full and key in self.resident:
             slot = self.resident[key]
             self.resident.move_to_end(key)
-            command = place(slot, self.w, v.height, crop)
+            command = place(slot, v.width, v.height, crop)
         else:
             png = self.cache.pop(key, None)
             if png is None:
@@ -350,7 +363,7 @@ class Reader(UIControl):
                 self.resident[key] = slot
             else:
                 slot = 6 if old == 5 else 5
-            command = kitty(png, self.w, v.height, slot=slot, crop=crop)
+            command = kitty(png, v.width, v.height, slot=slot, crop=crop)
         if self.last_frame and old != slot:
             cleanup = hide(old) if old in self.resident.values() else delete(old)
         return command, slot, cleanup
@@ -380,7 +393,9 @@ class Reader(UIControl):
                     )
                     next_overlay = 3 if self.overlay_slot == 2 else 2
                     layer = self.view.render(notes, selected, overlay=True)
-                    command += kitty(layer, self.w, self.view.height, slot=next_overlay)
+                    command += kitty(
+                        layer, self.view.width, self.view.height, slot=next_overlay
+                    )
                 self.base_slot = next_base
             except (
                 OSError,
@@ -436,7 +451,7 @@ class Reader(UIControl):
         elif x >= self.w:
             if action == Mouse.MOUSE_DOWN and y in self.targets:
                 self.jump(self.targets[y])
-        elif 0 <= y < self.h:
+        elif 0 <= y < self.h and (not self.graphics or x < self.view.width):
             if action == Mouse.MOUSE_DOWN:
                 self.clear()
                 i = self.hit(x, y)
@@ -605,12 +620,41 @@ class Reader(UIControl):
             self.move(2 if key in ("j", "down") else -2)
         elif key in ("H", "L"):
             self.pan = max(0, self.pan + (8 if key == "L" else -8))
-        elif key in ("+", "-", "="):
+        elif key in ("+", "-", "=", "0"):
+            if not self.graphics or not hasattr(self, "view"):
+                self.status = "v で紙面表示に切り替えてください"
+                return
             old = self.zoom
-            self.zoom_index = max(
-                0, min(5, self.zoom_index + (-1 if key == "-" else 1))
+            self.zoom_index = (
+                self.levels.index(1)
+                if key == "0"
+                else max(
+                    0,
+                    min(
+                        len(self.levels) - 1,
+                        self.zoom_index + (-1 if key == "-" else 1),
+                    ),
+                )
             )
-            self.scroll = int(self.scroll * self.zoom / old)
+            ratio = self.zoom / old
+            self.pan = max(
+                0,
+                round(
+                    (self.pan + self.w * min(old, 1) / 2) * ratio
+                    - self.w * min(self.zoom, 1) / 2
+                ),
+            )
+            self.scroll = max(
+                0, round((self.scroll + self.view.height / 2) * ratio - self.h / 2)
+            )
+            self.status = "＋ / − ズーム   0 幅に合わせる   H/L 左右移動"
+        elif key == "f":
+            self.fast = not self.fast
+            self.streaming = False
+            self.serial += 1
+            self.status = "高速ズーム · 解像度固定" if self.fast else "高精細ズーム"
+        elif key in ("J", "K"):
+            self.move(max(1, self.h // 2) * (1 if key == "J" else -1))
         elif key == "R":
             self.streaming = not self.streaming
             self.status = "互換表示" if self.streaming else "高速表示"
@@ -702,7 +746,7 @@ class Reader(UIControl):
             def act(event):
                 safe(lambda: self.command(key))
 
-        for key in list("Rq?b jkhctgsrenv/+-=[]aixdmHL") + [
+        for key in list("0fJKRq?b jkhctgsrenv/+-=[]aixdmHL") + [
             "right",
             "left",
             "up",

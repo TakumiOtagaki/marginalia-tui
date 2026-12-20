@@ -156,3 +156,26 @@ def test_click_and_page_swap(tmp_path, monkeypatch):
     reader.scroll = 2
     update = paint()
     assert "a=p," in update and "a=T," not in update and len(update) < 160
+
+
+def test_fast_zoom(tmp_path, monkeypatch):
+    from marginalia import ui
+
+    monkeypatch.setenv("SSH_CONNECTION", "example")
+    monkeypatch.setattr(ui, "cell_size", lambda: (10, 20))
+    reader = ui.Reader(Review(paper(tmp_path / "zoom.pdf")), True)
+    reader.scroll = 8
+    reader.create_content(120, 24)
+    before = reader.view.point(41, 10)
+    factor = reader.view.factor
+    reader.page_command(reader.frame)
+    for key in "++++":
+        reader.command(key)
+        reader.create_content(120, 24)
+        assert "a=p," in reader.page_command(reader.frame)[0]
+        assert reader.view.factor == factor
+    assert reader.view.point(41, 10) == pytest.approx(before, abs=24)
+    reader.command("0")
+    reader.command("-")
+    reader.create_content(120, 24)
+    assert reader.view.width < reader.w and reader.pan == 0
