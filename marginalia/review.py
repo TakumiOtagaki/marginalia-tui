@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """One immutable PDF snapshot and its editable review."""
 
 import fcntl

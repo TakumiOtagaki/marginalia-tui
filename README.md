@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="assets/demo.mp4">MP4 · 10 sec</a>　·　<a href="#quick-start">Quick start</a>　·　<a href="#はじめに">日本語ガイド</a>
+  <a href="assets/demo.mp4">MP4 · 10 sec</a>　·　<a href="#quick-start">Quick start</a>　·　<a href="LICENSE">AGPL-3.0-only</a>　·　<a href="#はじめに">日本語ガイド</a>
 </p>
 
 ## Quick start
@@ -144,3 +144,9 @@ tmux 内では自動判定は TEXT です。画像表示は `marginalia --view k
 ### 紙面からコメントを探す
 
 注釈の付いた本文、テキスト枠、余白のコメントの印をクリックすると、右の一覧の先頭に該当項目が強調表示されます。そのまま `i` で編集できます。閉じていた一覧は自動で開きます。端末幅が78列未満の場合は下部のステータス欄で確認できます。本文上でドラッグすると、従来どおり新しい範囲を選択できます。
+
+## License
+
+Copyright © 2026 Takumi Otagaki. Marginalia TUI is distributed under the [GNU Affero General Public License, version 3 only](LICENSE), without warranty.
+
+PDF rendering uses [PyMuPDF and MuPDF](https://pymupdf.readthedocs.io/en/latest/about.html) under their open-source AGPL option. Dependencies retain their respective licenses.

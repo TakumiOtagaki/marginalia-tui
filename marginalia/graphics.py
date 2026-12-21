@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Kitty graphics protocol, with a fixed image ID in the alternate screen."""
 
 import base64
