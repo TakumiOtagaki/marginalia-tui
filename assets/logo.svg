@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="Marginalia">
+  <rect width="96" height="96" rx="22" fill="#101922"/>
+  <path fill="#64e3c2" d="M18 70V25h10l16 21 16-21h10v45H59V43L44 62 29 43v27z"/>
+  <path fill="#fac76d" d="M75 18h8v43l-8 10z"/>
+  <path stroke="#f0faf7" stroke-width="4" stroke-linecap="round" d="M39 76h15"/>
+</svg>

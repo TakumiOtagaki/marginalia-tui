@@ -1,10 +1,35 @@
-# Marginalia TUI
+<p align="center">
+  <img src="assets/logo.svg" width="76" height="76" alt="Marginalia logo">
+</p>
+<h1 align="center">Marginalia TUI</h1>
+<p align="center">
+  <strong>Review PDFs in your terminal. Give Codex the exact passage and your notes.</strong><br>
+  ターミナルで論文を添削。引用と修正指示を、そのまま Markdown に。
+</p>
 
-ローカルの論文にマーカーを引き、日本語でコメントを書き、引用文と修正指示をまとめて Codex に渡すためのターミナルアプリです。アカウントや API キーは不要です。アプリから外部サービスへの送信は行いません。
+<p align="center">
+  <img src="assets/demo.gif" width="920" alt="Marginalia selects a sentence next to a chart, saves a Japanese comment, and exports both the quote and comment to Markdown.">
+</p>
+
+<p align="center">
+  <a href="assets/demo.mp4">MP4 · 10 sec</a>　·　<a href="#quick-start">Quick start</a>　·　<a href="#はじめに">日本語ガイド</a>
+</p>
+
+## Quick start
+
+Open a paper in **Ghostty** or **Kitty** on macOS with [uv](https://docs.astral.sh/uv/) installed. Replace `paper.pdf` with your file path.
+
+```sh
+uvx --from git+https://github.com/TakumiOtagaki/marginalia-tui.git marginalia paper.pdf
+```
+
+Drag over a passage and press **c** to comment, **h** to highlight, or **Shift + S** to strike it out. Press **Enter** to save a comment, **e** to export an annotated copy, or **?** for help. Use **2** for facing pages and **3** for continuous scrolling.
+
+Your original stays untouched. Marginalia saves the selected text, page number and comment in `paper.review.md` beside your PDF. Share that file with Codex when you choose. No account, API key or upload is required for review.
 
 ## はじめに
 
-macOS で Python 3.11 以上と uv を使用します。
+macOS で Python 3.11 以上と uv を使用します。添削はローカルで完結し、アカウント登録や PDF のアップロードは不要です。デモは架空の論文とアプリの描画結果を使った操作例です。
 
 ```sh
 git clone https://github.com/TakumiOtagaki/marginalia-tui.git
