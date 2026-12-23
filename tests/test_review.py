@@ -591,3 +591,36 @@ def test_click_annotation_in_pdf(tmp_path, monkeypatch, mode):
     mouse(ui.Mouse.MOUSE_DOWN, (50, 65))
     mouse(ui.Mouse.MOUSE_UP, (105, 65))
     assert reader.active is None and reader.span == (0, 1)
+
+
+@pytest.mark.parametrize("tail_rows", [9, 21])
+@pytest.mark.parametrize("cancel", [False, True])
+def test_comment_keeps_previous_page(tmp_path, monkeypatch, tail_rows, cancel):
+    from marginalia import ui
+
+    monkeypatch.setattr(ui, "cell_size", lambda: (10, 20))
+    reader = ui.Reader(Review(paper(tmp_path / "boundary.pdf")), True)
+    reader.create_content(110, 30)
+    reader.scroll = reader.view.total - tail_rows
+    reader.create_content(110, 30)
+    reader.p = reader.r.data["page"] = 1
+    reader.span = (0, 1)
+    before = (reader.top, reader.scroll, reader.pan)
+    reader.command("c")
+    reader.create_content(110, 26)
+    assert list(reader.views) == [0, 1]
+    assert reader.span == (0, 1) and reader.p == 1
+    if tail_rows == 9:
+        assert (reader.top, reader.scroll, reader.pan) == before
+    else:
+        assert reader.views[0].height >= tail_rows - 4
+    if cancel:
+        reader.close_editor()
+        assert not reader.r.notes
+    else:
+        reader.editor.text = "前ページとのつながりを確認"
+        reader.submit()
+        assert reader.r.notes[0]["page"] == 1
+        assert reader.r.notes[0]["quote"] == "Second line."
+    reader.create_content(110, 30)
+    assert (reader.top, reader.scroll, reader.pan) == before

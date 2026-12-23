@@ -78,6 +78,7 @@ class Reader(UIControl):
         self.span = self.point = self.active = self.mode = self.confirm = None
         self.show_side = True
         self.drag = self.follow = self.help = False
+        self.editor_anchor = None
         self.status = "1 単ページ   2 見開き   3 連続表示   ? 操作ガイド"
         self.query = ""
         self.last_frame = self.frame = None
@@ -382,6 +383,24 @@ class Reader(UIControl):
             if point:
                 x, y = make(self.p, 0).screen(point)
                 self.scroll, self.pan = max(0, y - self.h // 3), max(0, x - cols // 3)
+        if self.editor_anchor is not None:
+            # The editor occupies the bottom rows. Shift only if it would
+            # cover the selection, and restore the reading position on close.
+            self.top, self.scroll, self.pan = self.editor_anchor
+            target = self.point
+            if self.span:
+                target = self.words[min(self.span)][:2]
+            if target is not None or self.p != self.top:
+                y = make(self.p, 0).screen(target)[1] if target is not None else 0
+                for i in range(self.top, self.p):
+                    y += make(i, 0).total + 1
+                self.scroll = max(self.scroll, y - self.h + 1)
+                while self.top < self.p:
+                    stride = make(self.top, 0).total + 1
+                    if self.scroll < stride:
+                        break
+                    self.top += 1
+                    self.scroll -= stride
         start = self.top if continuous else self.p // 2 * 2 if spread else self.p
         self.views = {}
         bottom = 0
@@ -796,16 +815,22 @@ class Reader(UIControl):
         self.follow = True
 
     def ask(self, mode, value=""):
-        if self.graphics and self.layout_mode == "continuous" and self.p != self.top:
-            self.top = self.p
-            self.scroll = 0
-            self.follow = True
+        if (
+            self.graphics
+            and self.layout_mode == "continuous"
+            and mode in ("comment", "box", "Edit")
+        ):
+            self.editor_anchor = (self.top, self.scroll, self.pan)
+            self.follow = False
         self.mode = mode
         self.editor.text = value
         self.editor.buffer.cursor_position = len(value)
         self.layout.focus(self.editor)
 
     def close_editor(self):
+        if self.editor_anchor is not None:
+            self.top, self.scroll, self.pan = self.editor_anchor
+            self.editor_anchor = None
         self.mode = None
         self.layout.focus(self)
 
